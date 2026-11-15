@@ -22,9 +22,10 @@ export class HealthController {
     const cached = this.readiness;
     if (cached && (!cached.settled || cached.expiresAt > Date.now()))
       return cached.promise;
-    // The public probe must not turn each anonymous request into another query.
-    // Coalesce in-flight checks, cache success for five seconds, and retry failures
-    // sooner so a recovered database becomes ready without a long false outage.
+    // Prove database access once before admitting traffic. Render calls this
+    // endpoint continuously, so successful probes must then report process
+    // readiness without keeping an otherwise idle Neon database awake. Real
+    // application requests still report database failures normally.
     const entry = {
       promise: undefined as unknown as Promise<{ status: "ready" }>,
       settled: false,
@@ -33,7 +34,7 @@ export class HealthController {
     entry.promise = this.db.query("SELECT 1").then(
       () => {
         entry.settled = true;
-        entry.expiresAt = Date.now() + 5000;
+        entry.expiresAt = Number.POSITIVE_INFINITY;
         return { status: "ready" as const };
       },
       () => {

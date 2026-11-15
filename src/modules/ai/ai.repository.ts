@@ -1,3 +1,4 @@
+import { registerAfterCommit } from "../../shared/background-wake";
 import type { QueryResultRow } from "pg";
 import {
   negativeCacheEpoch,
@@ -491,6 +492,7 @@ export class AiRepository {
           { organizationId: actor.organizationId, jobId: job.id },
         ],
       );
+      registerAfterCommit(client, "jobs");
       return {
         cached: false,
         status: "queued",

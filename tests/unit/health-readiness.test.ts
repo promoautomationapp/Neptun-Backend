@@ -4,7 +4,7 @@ import { HealthController } from "../../src/modules/health/health.module";
 import type { Database } from "../../src/database/database";
 
 afterEach(() => jest.restoreAllMocks());
-test("hundreds of concurrent probes share one in-flight query, then reuse success for five seconds", async () => {
+test("concurrent probes prove database access once, then stay inexpensive throughout idle periods", async () => {
   let now = 100000;
   jest.spyOn(Date, "now").mockImplementation(() => now);
   let finish!: (value: unknown[]) => void;
@@ -24,12 +24,12 @@ test("hundreds of concurrent probes share one in-flight query, then reuse succes
   expect(await Promise.all(checks)).toEqual(
     Array.from({ length: 250 }, () => ({ status: "ready" })),
   );
-  now += 4999;
+  now += 60_000;
   expect(await health.ready()).toEqual({ status: "ready" });
   expect(query).toHaveBeenCalledTimes(1);
-  now += 1;
+  now += 86_400_000;
   await Promise.all(Array.from({ length: 100 }, () => health.ready()));
-  expect(query).toHaveBeenCalledTimes(2);
+  expect(query).toHaveBeenCalledTimes(1);
 });
 test("a failed probe is coalesced, returns a generic unavailable status, then recovers after one second", async () => {
   let now = 100000;
@@ -57,7 +57,7 @@ test("a failed probe is coalesced, returns a generic unavailable status, then re
   now += 1;
   expect(await health.ready()).toEqual({ status: "ready" });
   expect(query).toHaveBeenCalledTimes(2);
-  now += 4999;
+  now += 86_400_000;
   await health.ready();
   expect(query).toHaveBeenCalledTimes(2);
 });

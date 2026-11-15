@@ -7,6 +7,11 @@ import { env } from "../config/environment";
 import * as schema from "./schema";
 import { POSTGRES_AUTH_OPTIONS } from "./postgres-options";
 import { logger } from "../shared/logger";
+import {
+  beginBackgroundTransaction,
+  commitBackgroundTransaction,
+  rollbackBackgroundTransaction,
+} from "../shared/background-wake";
 
 export const DATABASE_CONNECTION = Symbol("DATABASE_CONNECTION");
 
@@ -61,9 +66,11 @@ export class Database implements OnModuleDestroy {
     client.on("error", disconnected);
     try {
       await client.query("BEGIN");
+      beginBackgroundTransaction(client);
       const result = await operation(client);
       if (connectionError) throw connectionError;
       await client.query("COMMIT");
+      commitBackgroundTransaction(client);
       return result;
     } catch (error) {
       if (!connectionError) {
@@ -79,6 +86,7 @@ export class Database implements OnModuleDestroy {
       }
       throw error;
     } finally {
+      rollbackBackgroundTransaction(client);
       client.release(discard);
       client.removeListener("error", disconnected);
     }

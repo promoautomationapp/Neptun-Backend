@@ -1,3 +1,4 @@
+import { registerAfterCommit } from "../../shared/background-wake";
 import { Inject, Injectable } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { Database } from "../../database/database";
@@ -145,6 +146,7 @@ export class CatalogRepository {
           { organizationId, runId: run.id },
         ],
       );
+      registerAfterCommit(client, "jobs");
     });
     return this.status(organizationId);
   }
@@ -234,7 +236,7 @@ export class CatalogRepository {
           ],
         )
       ).rows[0]!;
-      if (product.imageUrls.length)
+      if (product.imageUrls.length) {
         await client.query(
           "INSERT INTO job_outbox(organization_id,queue,job_key,payload) VALUES($1,'catalog-images',$2,$3) ON CONFLICT(job_key) DO NOTHING",
           [
@@ -247,6 +249,8 @@ export class CatalogRepository {
             },
           ],
         );
+        registerAfterCommit(client, "jobs");
+      }
       return result.inserted;
     });
   }

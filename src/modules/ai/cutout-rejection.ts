@@ -1,3 +1,4 @@
+import { registerAfterCommit } from "../../shared/background-wake";
 import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { UNREFERENCED_CUTOUT_SQL } from "./cutout-references";
@@ -14,6 +15,7 @@ export async function enqueueRejectedCutoutCleanup(
      WHERE EXISTS(SELECT 1 FROM assets a WHERE a.organization_id=$1::uuid AND a.deleted_at IS NULL AND a.kind IN ('cutout','design') AND a.metadata->>'cutoutRejected'='true' AND a.metadata->>'cutoutRemoved' IS DISTINCT FROM 'true' AND ${UNREFERENCED_CUTOUT_SQL})`,
     [organizationId, `cutout-cleanup:${organizationId}:${randomUUID()}`],
   );
+  registerAfterCommit(client, "jobs");
 }
 
 export async function rejectSavedCutout(

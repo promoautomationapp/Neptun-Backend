@@ -1,3 +1,4 @@
+import { registerAfterCommit } from "../../shared/background-wake";
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import type { Database } from "../../database/database";
@@ -86,6 +87,7 @@ export async function ingestAsset(
           { organizationId, assetId: asset.id },
         ],
       );
+      registerAfterCommit(client, "jobs");
     }
     return asset;
   };

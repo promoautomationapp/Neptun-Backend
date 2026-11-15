@@ -1,3 +1,4 @@
+import { requestBackgroundWake } from "../shared/background-wake";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Database } from "../database/database";
@@ -92,7 +93,7 @@ export async function cleanupRejectedCutouts(
     });
     needsContinuation ||= retry;
   }
-  if (needsContinuation)
+  if (needsContinuation) {
     await db.query(
       "INSERT INTO job_outbox(organization_id,queue,job_key,payload) VALUES($1,'asset-variants',$2,$3)",
       [
@@ -101,4 +102,6 @@ export async function cleanupRejectedCutouts(
         { organizationId, cleanupRejected: true },
       ],
     );
+    requestBackgroundWake("jobs");
+  }
 }

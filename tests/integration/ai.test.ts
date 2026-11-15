@@ -16,13 +16,23 @@ import type { AiProvider } from "../../src/worker/ai/provider";
 import type { Actor } from "../../src/modules/auth/domain/actor";
 import { env } from "../../src/config/environment";
 import { ingestAsset, assetUrl } from "../../src/modules/assets/asset-ingest";
+import { AI_NEGATIVE_CACHE_SECONDS } from "../../src/modules/ai/ai-reuse-policy";
+import { CUTOUT_VALIDATION_VERSION } from "../../src/modules/ai/domain/cutout-validation";
+import { validateProductCutout } from "../../src/worker/ai/product-cutout";
 describe("durable AI reuse and quotas", () => {
   const db = new Database();
   const storage = new LocalStorage(env.LOCAL_STORAGE_DIR);
   const quota = new LifestyleRepository(db);
   const repo = new AiRepository(db, new DocumentAssets(db, storage), quota);
+  const previousApiKey = env.OPENAI_API_KEY;
   let actor: Actor;
   let png: Buffer;
+  beforeEach(() => {
+    env.OPENAI_API_KEY = "mock-key-for-tests";
+  });
+  afterEach(() => {
+    env.OPENAI_API_KEY = previousApiKey;
+  });
   beforeAll(async () => {
     const id = randomUUID();
     const org =
@@ -47,7 +57,6 @@ describe("durable AI reuse and quotas", () => {
       reviewRole: "staff",
       mustChangePassword: false,
     };
-    env.OPENAI_API_KEY = "mock-key-for-tests";
     png = await sharp({
       create: { width: 10, height: 10, channels: 4, background: "#abcdef" },
     })
@@ -55,7 +64,7 @@ describe("durable AI reuse and quotas", () => {
       .toBuffer();
   });
   afterAll(async () => {
-    env.OPENAI_API_KEY = "";
+    env.OPENAI_API_KEY = previousApiKey;
     await db.onModuleDestroy();
   });
   test("simultaneous identical requests attach to one job and survive another user session", async () => {
@@ -289,10 +298,22 @@ describe("durable AI reuse and quotas", () => {
       regenerate: false,
     });
     expect(cached.status).toBe("succeeded");
+    expect(cached.cached).toBe(true);
     expect(cached.result).toEqual({
       found: false,
       reason: "No exact photo found.",
+      negativeCached: true,
+      searchOutcome: "not_found",
+      cooldownUntil: expect.any(String),
+      retryAfterSeconds: expect.any(Number),
     });
+    expect(Date.parse(String(cached.result?.cooldownUntil))).toBeGreaterThan(
+      Date.now(),
+    );
+    expect(cached.result?.retryAfterSeconds).toBeGreaterThan(0);
+    expect(cached.result?.retryAfterSeconds).toBeLessThanOrEqual(
+      AI_NEGATIVE_CACHE_SECONDS,
+    );
     const retried = await repo.enqueue(actor, {
       operation: "product_image_search",
       params,
@@ -654,7 +675,7 @@ describe("durable AI reuse and quotas", () => {
       (await repo.job(actor.organizationId, another.jobId ?? "")).status,
     ).toBe("uncertain");
   });
-  test("completed image reuse survives a new repository and session, while changed inputs and regeneration create versions", async () => {
+  test("completed image reuse survives a new repository and session, while changed cleanup instructions and regeneration create versions", async () => {
     const source = await ingestAsset(
       db,
       storage,
@@ -672,12 +693,30 @@ describe("durable AI reuse and quotas", () => {
       },
     };
     const first = await repo.enqueue(actor, input);
+    const cutout = await validateProductCutout(
+      await sharp({
+        create: { width: 16, height: 16, channels: 4, background: "#abcdef" },
+      })
+        .extend({
+          top: 2,
+          bottom: 2,
+          left: 2,
+          right: 2,
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        })
+        .png()
+        .toBuffer(),
+    );
     const run = jest
       .fn<ReturnType<AiProvider["run"]>, Parameters<AiProvider["run"]>>()
       .mockResolvedValue({
-        bytes: png,
+        bytes: cutout,
         mimeType: "image/png",
-        json: { preparationRevision: 3 },
+        json: {
+          preparationRevision: 3,
+          cutoutValidated: true,
+          cutoutValidationVersion: CUTOUT_VALIDATION_VERSION,
+        },
         inputTokens: 10,
         outputTokens: 10,
         costUsd: null,
@@ -701,11 +740,20 @@ describe("durable AI reuse and quotas", () => {
     expect(reused.status).toBe("succeeded");
     expect(reused.resultId).toBe(first.resultId);
     expect(reused.result?.image).toMatch(/^\/api\/assets\//);
+    const layoutOnly = await nextSession.enqueue(actor, {
+      ...input,
+      params: { ...input.params, orientation: "portrait" },
+    });
+    expect(layoutOnly.cached).toBe(true);
+    expect(layoutOnly.resultId).toBe(first.resultId);
     expect(run).toHaveBeenCalledTimes(1);
     env.OPENAI_API_KEY = "mock-key-for-tests";
     const changed = await repo.enqueue(actor, {
       ...input,
-      params: { ...input.params, orientation: "portrait" },
+      params: {
+        ...input.params,
+        instructions: "Remove the sticker from the top left corner.",
+      },
     });
     const regenerated = await repo.enqueue(actor, {
       ...input,

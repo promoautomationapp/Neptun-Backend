@@ -1,3 +1,4 @@
+import { requestBackgroundWake } from "../../shared/background-wake";
 import { Inject, Injectable } from "@nestjs/common";
 import { categoryScopeSql } from "../auth/domain/workspace-access";
 import { Database } from "../../database/database";
@@ -82,6 +83,7 @@ export class CatalogBrandsRepository {
         },
       ],
     );
+    requestBackgroundWake("jobs");
   }
 }
 export async function processCatalogBrandImage(

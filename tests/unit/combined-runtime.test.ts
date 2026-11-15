@@ -75,7 +75,9 @@ test.each([0, 23])(
     const result = await running.ended;
     expect(result.code).toBe(1);
     expect(result.output).toContain("api-stopped");
-    expect(result.output).toContain("worker exited unexpectedly");
+    expect(result.output).toMatch(
+      /worker (exited unexpectedly|IPC disconnected)/,
+    );
   },
 );
 
@@ -131,4 +133,36 @@ test("shutdown deadline terminates children that ignore SIGTERM", async () => {
   );
   const result = await running.ended;
   expect(result.code).toBe(1);
+});
+
+test("API job wake reaches the worker immediately through IPC without forwarding other data", async () => {
+  const running = run(
+    `process.on("message",message=>{console.log("worker-message:"+JSON.stringify(message));});${terminate("worker")}${ready}${keepAlive}`,
+    `${terminate("api")}process.send({type:"neptun-background-wake",kind:"email"});process.send({type:"other",kind:"jobs",secret:"must-not-forward"});process.send({type:"neptun-background-wake",kind:"jobs",secret:"must-not-forward"});${keepAlive}`,
+  );
+  try {
+    await running.until(
+      'worker-message:{"type":"neptun-background-wake","kind":"jobs"}',
+    );
+    running.child.kill("SIGTERM");
+    const result = await running.ended;
+    expect(result.code).toBe(0);
+    expect(result.output).not.toContain("must-not-forward");
+    expect(result.output).not.toContain('"kind":"email"');
+    expect(result.output.match(/worker-message:/g)).toHaveLength(1);
+  } finally {
+    running.child.kill("SIGKILL");
+  }
+});
+
+test("a disconnected worker IPC channel fails visibly instead of losing submitted work", async () => {
+  const running = run(
+    `${terminate("worker")}${ready}setTimeout(()=>process.disconnect(),100);${keepAlive}`,
+    `${terminate("api")}process.send({type:"neptun-background-wake",kind:"jobs"});${keepAlive}`,
+  );
+  const result = await running.ended;
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("worker IPC disconnected");
+  expect(result.output).toContain("worker-stopped");
+  expect(result.output).toContain("api-stopped");
 });

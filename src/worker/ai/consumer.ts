@@ -8,13 +8,17 @@ export async function registerAiConsumers(
   concurrency: number,
   pollingIntervalSeconds: number,
   process: (data: JsonObject) => Promise<void>,
-): Promise<void> {
+): Promise<string[]> {
+  const workers: string[] = [];
   for (let slot = 0; slot < concurrency; slot++)
-    await boss.work<JsonObject>(
-      queue,
-      { batchSize: 1, pollingIntervalSeconds },
-      async (jobs) => {
-        for (const job of jobs) await process(job.data);
-      },
+    workers.push(
+      await boss.work<JsonObject>(
+        queue,
+        { batchSize: 1, pollingIntervalSeconds },
+        async (jobs) => {
+          for (const job of jobs) await process(job.data);
+        },
+      ),
     );
+  return workers;
 }

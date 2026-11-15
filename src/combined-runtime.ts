@@ -32,10 +32,15 @@ export function startCombined(options: CombinedRuntimeOptions = {}): void {
     forceStop.unref();
     finish();
   };
-  const launch = (name: string, args: string[], worker = false) => {
+  const launch = (name: string, args: string[], workerOutput = false) => {
     const child = spawn(process.execPath, args, {
-      stdio: ["ignore", worker ? "pipe" : "inherit", "inherit"],
-      env: { ...process.env, UV_THREADPOOL_SIZE: "1", MALLOC_ARENA_MAX: "2" },
+      stdio: ["ignore", workerOutput ? "pipe" : "inherit", "inherit", "ipc"],
+      env: {
+        ...process.env,
+        UV_THREADPOOL_SIZE: "1",
+        MALLOC_ARENA_MAX: "2",
+        NEPTUN_BACKGROUND_IPC: "1",
+      },
     });
     children.add(child);
     child.once("error", (error) => {
@@ -52,6 +57,44 @@ export function startCombined(options: CombinedRuntimeOptions = {}): void {
       }
       finish();
     });
+    child.once("disconnect", () => {
+      if (!stopping) {
+        console.error(`Neptun ${name} IPC disconnected.`);
+        stop(1);
+      }
+    });
+    if (!workerOutput)
+      child.on("message", (message: unknown) => {
+        if (
+          stopping ||
+          typeof message !== "object" ||
+          message === null ||
+          !("type" in message) ||
+          message.type !== "neptun-background-wake" ||
+          !("kind" in message) ||
+          message.kind !== "jobs"
+        )
+          return;
+        if (!worker.connected) {
+          console.error("Neptun background worker IPC disconnected.");
+          stop(1);
+          return;
+        }
+        try {
+          worker.send(
+            { type: "neptun-background-wake", kind: "jobs" },
+            (error) => {
+              if (error && !stopping) {
+                console.error("Neptun background worker wake delivery failed.");
+                stop(1);
+              }
+            },
+          );
+        } catch {
+          console.error("Neptun background worker wake delivery failed.");
+          stop(1);
+        }
+      });
     return child;
   };
   const startup = setTimeout(() => {

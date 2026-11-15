@@ -3,6 +3,10 @@ import { EventEmitter } from "node:events";
 import type { PoolClient } from "pg";
 import { Database } from "../../src/database/database";
 import { logger } from "../../src/shared/logger";
+import {
+  registerAfterCommit,
+  subscribeBackgroundWake,
+} from "../../src/shared/background-wake";
 
 jest.mock("../../src/config/environment", () => ({
   env: { DATABASE_URL: "postgres://runtime:unused@localhost/isolated_test" },
@@ -97,3 +101,60 @@ test("successful transactions release normally and remove their scoped listener"
     await db.onModuleDestroy();
   }
 });
+
+test("outbox consumers wake once only after the transaction commit succeeds", async () => {
+  const db = new Database();
+  const client = transactionClient();
+  jest.spyOn(db.pool, "connect").mockResolvedValue(client as unknown as never);
+  const order: string[] = [];
+  client.query.mockImplementation(async (sql: string) => {
+    order.push(sql);
+    return { rows: [] };
+  });
+  const unsubscribe = subscribeBackgroundWake("jobs", () => order.push("wake"));
+  try {
+    await db.transaction(async (connection) => {
+      registerAfterCommit(connection, "jobs");
+      registerAfterCommit(connection, "jobs");
+      expect(order).toEqual(["BEGIN"]);
+    });
+    expect(order).toEqual(["BEGIN", "COMMIT", "wake"]);
+  } finally {
+    unsubscribe();
+    await db.onModuleDestroy();
+  }
+});
+
+test.each(["operation", "commit"])(
+  "outbox consumers never wake after a failed %s or a later reused client",
+  async (failure) => {
+    const db = new Database();
+    const client = transactionClient();
+    jest
+      .spyOn(db.pool, "connect")
+      .mockResolvedValue(client as unknown as never);
+    const error = new Error("transaction failed");
+    const wake = jest.fn();
+    const unsubscribe = subscribeBackgroundWake("jobs", wake);
+    if (failure === "commit")
+      client.query.mockImplementation(async (sql: string) => {
+        if (sql === "COMMIT") throw error;
+        return { rows: [] };
+      });
+    try {
+      await expect(
+        db.transaction(async (connection) => {
+          registerAfterCommit(connection, "jobs");
+          if (failure === "operation") throw error;
+        }),
+      ).rejects.toBe(error);
+      expect(wake).not.toHaveBeenCalled();
+      client.query.mockResolvedValue({ rows: [] });
+      await db.transaction(async () => undefined);
+      expect(wake).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      await db.onModuleDestroy();
+    }
+  },
+);
