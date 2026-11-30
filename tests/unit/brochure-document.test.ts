@@ -6,6 +6,43 @@ import {
 } from "../../src/modules/documents/domain/document";
 
 describe("brochure JSON contract", () => {
+  test("round-trips an editable Gusht back cover with independent background and text", () => {
+    const input = {
+      id: "gusht",
+      name: "Gusht campaign",
+      brochurePresetId: "neptun-broshura-bg-gusht",
+      brochureReferenceDesign: "drilonin-gusht",
+      includeBackCover: true,
+      backBackgroundColor: "#1b5280",
+      backBackgroundGradient: { from: "#154c83", to: "#6fabdb", angle: 90 },
+      pageArtworks: {
+        back: [
+          {
+            id: "validity",
+            type: "text",
+            text: "Vlen 3–5 dhjetor",
+            fontFamily: "Cera Pro",
+            color: "#ffffff",
+            fontSize: 4.13,
+            x: 11,
+            y: 85,
+            width: 78,
+            height: 4.8,
+          },
+        ],
+      },
+      products: [
+        {
+          code: "existing-offer",
+          name: "Offer",
+          regular: 349.99,
+          sale: 279.99,
+        },
+      ],
+    };
+    expect(campaignSchema.parse(input)).toMatchObject(input);
+  });
+
   test("saves translucent colors and right-side product detail choices without changing the brochure", () => {
     const input = {
       id: "alpha",

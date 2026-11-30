@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  brochureReferenceDesignSchema,
   pageDecorationSchema,
   settingsColorSchema,
 } from "../../settings/domain/settings.schema";
@@ -209,9 +210,8 @@ export const campaignSchema = z
     name: z.string().min(1).max(300),
     brochureFooter: brochureFooterSchema.optional(),
     brochurePresetId: z.string().max(100).optional(),
-    brochureReferenceDesign: z
-      .enum(["black-friday", "black-collection"])
-      .optional(),
+    brochureReferenceDesign: brochureReferenceDesignSchema.optional(),
+    includeBackCover: z.boolean().optional(),
     coverBrandTagline: z.string().max(500).optional(),
     coverRibbonColors: z
       .object({
