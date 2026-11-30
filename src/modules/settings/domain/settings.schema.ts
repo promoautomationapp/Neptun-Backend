@@ -2,6 +2,16 @@ import { z } from "zod";
 import defaults from "./defaults.json";
 
 export const DEFAULT_BROCHURE_PRESET_ID = defaults.defaultBrochurePresetId;
+const DEFAULT_CAMPAIGN_TYPE_ID = defaults.defaultCampaignTypeId;
+
+export function isEdaysCampaignType(type: { id: string; name: string }) {
+  return type.id === "campaign-type-3" || /^e[\s-]*days?$/i.test(type.name);
+}
+
+const monthlyCampaignType = defaults.campaignTypes.find(
+  (type) => type.id === DEFAULT_CAMPAIGN_TYPE_ID,
+)!;
+const edaysCampaignType = defaults.campaignTypes.find(isEdaysCampaignType)!;
 
 type Value =
   string | number | boolean | null | Value[] | { [key: string]: Value };
@@ -536,9 +546,37 @@ export const workspaceSettingsSchema = z
       )
       .max(200)
       .prefault(defaults.campaignTypes),
-    defaultCampaignTypeId: z.string().max(100).default("campaign-type-1"),
+    defaultCampaignTypeId: z.string().max(100).default(DEFAULT_CAMPAIGN_TYPE_ID),
+    campaignTypeDefaultsVersion: z.literal(1).optional(),
   })
   .catchall(json)
+  .transform((settings) => {
+    if (settings.campaignTypeDefaultsVersion === 1) return settings;
+    settings.campaignTypeDefaultsVersion = 1;
+    const types = settings.campaignTypes;
+    if (!types.length && !settings.defaultCampaignTypeId) return settings;
+
+    let monthly = types.find(
+      (type) =>
+        type.id === DEFAULT_CAMPAIGN_TYPE_ID ||
+        /^(monthly|mujore|broshura mujore)$/i.test(type.name),
+    );
+    if (!monthly && types.length < 200) {
+      monthly = { ...monthlyCampaignType };
+      types.unshift(monthly);
+    }
+    if (types.length < 200 && !types.some(isEdaysCampaignType))
+      types.push({ ...edaysCampaignType });
+
+    if (
+      settings.defaultCampaignTypeId === DEFAULT_CAMPAIGN_TYPE_ID ||
+      (settings.defaultCampaignTypeId === "campaign-type-1" && monthly?.visible)
+    )
+      settings.defaultCampaignTypeId =
+        (monthly?.visible ? monthly : types.find((type) => type.visible))?.id ??
+        "";
+    return settings;
+  })
   .superRefine((value, ctx) => {
     for (const key of [
       "stores",

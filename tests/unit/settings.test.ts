@@ -1,8 +1,45 @@
 import {
   resolveSettings,
+  isEdaysCampaignType,
   workspaceSettingsSchema,
 } from "../../src/modules/settings/domain/settings.schema";
 describe("settings contracts", () => {
+  test("adds missing brochure types once and keeps the team's subsequent choices", () => {
+    const blackFriday = { id: "campaign-type-1", name: "Black Friday" };
+    const legacy = {
+      campaignTypes: [blackFriday],
+      defaultCampaignTypeId: blackFriday.id,
+    };
+    const upgraded = resolveSettings(legacy);
+    expect(upgraded.defaultCampaignTypeId).toBe("campaign-type-monthly");
+    expect(upgraded.campaignTypes.map(({ name }) => name)).toEqual([
+      "Monthly",
+      "Black Friday",
+      "e-days",
+    ]);
+    const existing = resolveSettings({
+      ...legacy,
+      campaignTypes: [
+        blackFriday,
+        { id: "team-online", name: "e days" },
+        { id: "team-monthly", name: "Mujore" },
+      ],
+    });
+    expect(existing.defaultCampaignTypeId).toBe("team-monthly");
+    expect(existing.campaignTypes.filter(isEdaysCampaignType)).toMatchObject([
+      { id: "team-online" },
+    ]);
+    const edited = resolveSettings({
+      ...upgraded,
+      defaultCampaignTypeId: blackFriday.id,
+      campaignTypes: upgraded.campaignTypes.filter(
+        (type) => !isEdaysCampaignType(type),
+      ),
+    });
+    expect(edited.defaultCampaignTypeId).toBe(blackFriday.id);
+    expect(edited.campaignTypes.some(isEdaysCampaignType)).toBe(false);
+  });
+
   test("updates the former brochure default once and respects subsequent choices", () => {
     const previous = { defaultBrochurePresetId: "neptun-current" };
     const monthly = "neptun-broshuramujore-shtator";

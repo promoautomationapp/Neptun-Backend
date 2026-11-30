@@ -235,9 +235,15 @@
       "name": "Other",
       "tagline": "Zbuloni ofertat tona më të mira.",
       "visible": true
+    },
+    {
+      "id": "campaign-type-monthly",
+      "name": "Monthly",
+      "tagline": "",
+      "visible": true
     }
   ],
-  "defaultCampaignTypeId": "campaign-type-1",
+  "defaultCampaignTypeId": "campaign-type-monthly",
   "productDesign": {
     "photo": {
       "mode": "automatic",
