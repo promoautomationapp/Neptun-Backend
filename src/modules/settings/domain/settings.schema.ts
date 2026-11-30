@@ -1,6 +1,8 @@
 import { z } from "zod";
 import defaults from "./defaults.json";
 
+export const DEFAULT_BROCHURE_PRESET_ID = defaults.defaultBrochurePresetId;
+
 type Value =
   string | number | boolean | null | Value[] | { [key: string]: Value };
 const json: z.ZodType<Value> = z.lazy(() =>
@@ -424,7 +426,11 @@ export const workspaceSettingsSchema = z
     schemaVersion: z.literal(1).default(1),
     customFormats: z.array(customBrochureFormatSchema).max(100).default([]),
     brochurePresets: z.array(brochurePresetSchema).max(100).default([]),
-    defaultBrochurePresetId: z.string().max(100).default("neptun-current"),
+    defaultBrochurePresetId: z
+      .string()
+      .max(100)
+      .default(DEFAULT_BROCHURE_PRESET_ID),
+    defaultBrochurePresetVersion: z.literal(1).optional(),
     stores: z
       .array(
         z
@@ -611,6 +617,17 @@ export const workspaceSettingsSchema = z
         path: ["defaultCampaignTypeId"],
         message: "Choose a visible default campaign type, or leave it empty.",
       });
+  })
+  .transform((settings) => {
+    // Workspaces stored the former factory default without a version. Record
+    // the upgrade so staff can select that preset explicitly in Settings.
+    if (
+      settings.defaultBrochurePresetVersion === undefined &&
+      settings.defaultBrochurePresetId === "neptun-current"
+    )
+      settings.defaultBrochurePresetId = DEFAULT_BROCHURE_PRESET_ID;
+    settings.defaultBrochurePresetVersion = 1;
+    return settings;
   });
 export type LogoRule = z.infer<
   typeof workspaceSettingsSchema

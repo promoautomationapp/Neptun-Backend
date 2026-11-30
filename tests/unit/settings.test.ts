@@ -3,6 +3,21 @@ import {
   workspaceSettingsSchema,
 } from "../../src/modules/settings/domain/settings.schema";
 describe("settings contracts", () => {
+  test("updates the former brochure default once and respects subsequent choices", () => {
+    const previous = { defaultBrochurePresetId: "neptun-current" };
+    const monthly = "neptun-broshuramujore-shtator";
+    expect(resolveSettings(null).defaultBrochurePresetId).toBe(monthly);
+    const upgraded = resolveSettings(previous);
+    expect(upgraded.defaultBrochurePresetId).toBe(monthly);
+    expect(
+      resolveSettings({ ...upgraded, ...previous }).defaultBrochurePresetId,
+    ).toBe("neptun-current");
+    expect(
+      resolveSettings({ defaultBrochurePresetId: "neptun-online" })
+        .defaultBrochurePresetId,
+    ).toBe("neptun-online");
+  });
+
   test("retains canonical alpha colors in backgrounds, logo rules and price palettes, plus right-side detail placement", () => {
     const input = {
       productDesign: {
