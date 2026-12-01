@@ -30,7 +30,6 @@ describe("invitation-only workspace accounts", () => {
   let other: Agent;
   const suffix = randomUUID();
   const inviteUsername = `neptun.${suffix.slice(0, 8)}`;
-  const updatedUsername = `${inviteUsername}-team`;
   const password = "Strong original password 38219!";
   const newPassword = "Strong replacement password 91752!";
   let org: string;
@@ -184,14 +183,13 @@ describe("invitation-only workspace accounts", () => {
       .post("/api/team/users/invite")
       .send({
         email: addresses.invited,
-        username: ` ${inviteUsername.toUpperCase()} `,
         name: "Invited person",
         role: "staff",
       })
       .expect(201);
     invitedId = result.body.user.id;
     expect(result.body.user.status).toBe("invited");
-    expect(result.body.user.username).toBe(inviteUsername);
+    expect(result.body.user.username).toBeNull();
     const message = await latestEmail(addresses.invited, "invitation");
     inviteToken = new URL(message.url!).searchParams.get("token")!;
     expect(new URL(message.url!).pathname).toBe("/account/invitation");
@@ -213,28 +211,6 @@ describe("invitation-only workspace accounts", () => {
       .post("/api/team/login")
       .send({ email: addresses.invited, password })
       .expect(401);
-    await request(app.getHttpServer())
-      .post("/api/team/login")
-      .send({ identifier: inviteUsername, password })
-      .expect(401);
-    await other
-      .post("/api/team/users/invite")
-      .send({
-        email: `username-conflict-${suffix}@example.test`,
-        username: inviteUsername.toUpperCase(),
-        name: "Duplicate username",
-        role: "staff",
-      })
-      .expect(409);
-    await admin
-      .post("/api/team/users/invite")
-      .send({
-        email: `invalid-username-${suffix}@example.test`,
-        username: "contains@sign",
-        name: "Invalid username",
-        role: "staff",
-      })
-      .expect(400);
     await admin
       .post("/api/team/users/invite")
       .send({ email: addresses.invited, name: "Duplicate", role: "staff" })
@@ -393,12 +369,11 @@ describe("invitation-only workspace accounts", () => {
       })
       .expect(409);
   });
-  test("changing a pending invite's name and username preserves its link", async () => {
+  test("renaming a pending invite preserves its link", async () => {
     await admin
       .patch(`/api/team/users/${invitedId}`)
       .send({
         name: "Renamed invited colleague",
-        username: updatedUsername,
         role: "staff",
       })
       .expect(200);
@@ -406,7 +381,7 @@ describe("invitation-only workspace accounts", () => {
       .get(`/api/team/account-token?token=${inviteToken}`)
       .expect(200);
     expect(inspected.body.name).toBe("Renamed invited colleague");
-    expect(inspected.body.username).toBe(updatedUsername);
+    expect(inspected.body.username).toBeNull();
     expect(inspected.body.purpose).toBe("invite");
     expect(
       (
@@ -417,7 +392,7 @@ describe("invitation-only workspace accounts", () => {
       )[0]!.count,
     ).toBe("1");
   });
-  test("invitation requires password and code, supports resend and counts incorrect attempts", async () => {
+  test("invitees choose a unique username before verifying their email", async () => {
     expect(
       (
         await request(app.getHttpServer())
@@ -435,11 +410,66 @@ describe("invitation-only workspace accounts", () => {
       .expect(400);
     await request(app.getHttpServer())
       .post("/api/team/accept-invitation")
-      .send({ token: inviteToken, password: "short" })
+      .send({ token: inviteToken, username: inviteUsername, password: "short" })
       .expect(400);
     await request(app.getHttpServer())
       .post("/api/team/accept-invitation")
       .send({ token: inviteToken, password: newPassword })
+      .expect(400, { error: "Choose a username to continue." });
+    await request(app.getHttpServer())
+      .post("/api/team/accept-invitation")
+      .send({
+        token: inviteToken,
+        username: "contains@sign",
+        password: newPassword,
+      })
+      .expect(400);
+    const accepted = await request(app.getHttpServer())
+      .post("/api/team/accept-invitation")
+      .send({
+        token: inviteToken,
+        username: ` ${inviteUsername.toUpperCase()} `,
+        password: newPassword,
+      })
+      .expect(201);
+    expect(accepted.body).toMatchObject({
+      codeSent: true,
+      username: inviteUsername,
+    });
+    await request(app.getHttpServer())
+      .post("/api/team/login")
+      .send({ identifier: inviteUsername, password: newPassword })
+      .expect(401, { error: "Incorrect username, email, or password." });
+    const secondEmail = `username-conflict-${suffix}@example.test`;
+    await other
+      .post("/api/team/users/invite")
+      .send({ email: secondEmail, name: "Another colleague", role: "staff" })
+      .expect(201);
+    const secondToken = new URL(
+      (await latestEmail(secondEmail, "invitation")).url!,
+    ).searchParams.get("token")!;
+    await request(app.getHttpServer())
+      .post("/api/team/accept-invitation")
+      .send({
+        token: secondToken,
+        username: inviteUsername.toUpperCase(),
+        password: newPassword,
+      })
+      .expect(409, {
+        error: "This username is already taken. Choose a different username.",
+      });
+    const second = await request(app.getHttpServer())
+      .get("/api/team/account-token")
+      .query({ token: secondToken })
+      .expect(200);
+    expect(second.body).toMatchObject({ username: null, codeSent: false });
+    await request(app.getHttpServer())
+      .post("/api/team/accept-invitation")
+      .send({
+        token: secondToken,
+        username: `${inviteUsername}-two`,
+        password: newPassword,
+      })
       .expect(201);
     await request(app.getHttpServer())
       .post("/api/team/verify-invitation")
@@ -482,19 +512,15 @@ describe("invitation-only workspace accounts", () => {
     const usernameSignIn = await request(app.getHttpServer())
       .post("/api/team/login")
       .send({
-        identifier: ` ${updatedUsername.toUpperCase()} `,
+        identifier: ` ${inviteUsername.toUpperCase()} `,
         password: newPassword,
       })
       .expect(201);
     expect(usernameSignIn.body.user).toMatchObject({
       id: invitedId,
       email: addresses.invited,
-      username: updatedUsername,
+      username: inviteUsername,
     });
-    await request(app.getHttpServer())
-      .post("/api/team/login")
-      .send({ identifier: inviteUsername, password: newPassword })
-      .expect(401);
   });
   test("forgot password does not disclose existence, resets require separate email code and invalidate all sessions", async () => {
     const known = await request(app.getHttpServer())
@@ -667,7 +693,7 @@ describe("invitation-only workspace accounts", () => {
     ).searchParams.get("token")!;
     await request(app.getHttpServer())
       .post("/api/team/accept-invitation")
-      .send({ token, password })
+      .send({ token, username: `revived-${suffix.slice(0, 8)}`, password })
       .expect(201);
     const code = (await latestEmail(email, "verification")).code!;
     const wrong = code === "000000" ? "999999" : "000000";

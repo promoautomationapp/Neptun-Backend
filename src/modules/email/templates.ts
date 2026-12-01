@@ -75,7 +75,7 @@ export function accountEmail(message: AccountEmail): {
     ? (roleNames[message.role] ?? message.role)
     : "a team member";
   const descriptions = {
-    invitation: `You have been invited to join the workspace as ${role}. Create your password, then verify your email to activate your account. This invitation expires in 48 hours.`,
+    invitation: `You have been invited to join the workspace as ${role}. Choose your username and password, then verify your email to activate your account. This invitation expires in 48 hours.`,
     verification:
       "Enter this verification code in the workspace. It expires in 10 minutes. Keep this code private; our team will never ask you for it.",
     "password-reset":
@@ -159,7 +159,10 @@ function notificationEmail(message: AccountEmail): {
       "sent the brochure for review",
       "dërgoi broshurën për shqyrtim",
     ),
-    complete: text("marked the brochure as complete", "shënoi broshurën si të përfunduar"),
+    complete: text(
+      "marked the brochure as complete",
+      "shënoi broshurën si të përfunduar",
+    ),
     reopen: text("reopened the brochure", "rihapi broshurën"),
   };
   // Older queued mention messages remain readable after deployment.

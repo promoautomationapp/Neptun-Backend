@@ -51,9 +51,9 @@ export class LoginHandler implements ICommandHandler<LoginCommand> {
     }
     const valid = await verify(digest, command.password);
     if (!credentials || !valid)
-      throw new UnauthorizedException(
-        "Incorrect username, email, or password.",
-      );
+      throw new UnauthorizedException({
+        error: "Incorrect username, email, or password.",
+      });
     const token = randomBytes(32).toString("base64url");
     const actor = await this.repository.createSession(
       credentials.actor,

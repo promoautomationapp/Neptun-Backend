@@ -73,9 +73,9 @@ function rethrowUsernameConflict(error: unknown): never {
     "constraint" in error &&
     error.constraint === "users_username_unique"
   )
-    throw new ConflictException(
-      "This username is already taken. Choose a different username.",
-    );
+    throw new ConflictException({
+      error: "This username is already taken. Choose a different username.",
+    });
   throw error;
 }
 const userView = (row: UserRow) => ({
@@ -458,6 +458,7 @@ export class IdentityService {
         name: token.name,
         expiresAt: token.expires_at,
         codeSent: Boolean(
+          (token.purpose !== "invite" || token.username) &&
           token.code_hash &&
           token.code_expires_at &&
           token.code_expires_at.getTime() > Date.now(),
@@ -488,18 +489,37 @@ export class IdentityService {
     });
     return { codeSent: true, delivery: "queued" };
   }
-  async acceptInvitation(raw: string, password: string, ip: string) {
+  async acceptInvitation(
+    raw: string,
+    password: string,
+    ip: string,
+    requestedUsername?: string,
+  ) {
     this.mail.requireConfigured();
     await this.rateLimit(`accept:${ip}`, 20, 900);
     await this.rateLimit(`code:${raw}`, 5, 600);
     const passwordHash = await hash(password, { type: argon2id });
-    return this.db.transaction(async (client) =>
-      this.issueCode(
-        client,
-        await this.token(client, raw, "invite"),
-        passwordHash,
-      ),
-    );
+    return this.db.transaction(async (client) => {
+      const token = await this.token(client, raw, "invite");
+      const username = requestedUsername ?? token.username;
+      if (!username)
+        throw new BadRequestException({
+          error: "Choose a username to continue.",
+        });
+      if (username !== token.username)
+        await client
+          .query("UPDATE users SET username=$2 WHERE id=$1", [
+            token.user_id,
+            username,
+          ])
+          .catch(rethrowUsernameConflict);
+      // The username and verification code are saved together so a failed
+      // claim has no effect on the pending invitation.
+      return {
+        ...(await this.issueCode(client, token, passwordHash)),
+        username,
+      };
+    });
   }
   async requestInvitationCode(raw: string, ip: string) {
     this.mail.requireConfigured();
@@ -511,6 +531,10 @@ export class IdentityService {
         throw new BadRequestException(
           "Create your password before requesting a verification code.",
         );
+      if (!token.username)
+        throw new BadRequestException({
+          error: "Choose a username to continue.",
+        });
       return this.issueCode(client, token);
     });
   }
@@ -543,6 +567,7 @@ export class IdentityService {
     const ok = await this.db.transaction(async (client) => {
       const token = await this.token(client, raw, "invite");
       if (
+        !token.username ||
         !token.pending_password_hash ||
         !(await this.codeValid(client, token, code))
       )

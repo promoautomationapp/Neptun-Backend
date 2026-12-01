@@ -97,11 +97,15 @@ export class UsersController {
     @Req() req: Request,
     @Body() body: unknown,
   ) {
-    const input = z.object({ token, password }).strict().parse(body);
+    const input = z
+      .object({ token, username: username.optional(), password })
+      .strict()
+      .parse(body);
     return this.identity.acceptInvitation(
       input.token,
       input.password,
       verifiedClientIp(req) ?? "local",
+      input.username,
     );
   }
   @Post("request-invitation-code") @Public() invitationCode(
