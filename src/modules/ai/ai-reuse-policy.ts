@@ -8,6 +8,7 @@ import {
   productIdentityText,
   productImageSearchCacheIdentity,
   productImageSearchInputSchema,
+  productVariantFacts,
 } from "./domain/product-image-search";
 
 export const AI_NEGATIVE_CACHE_SECONDS = 14 * 24 * 60 * 60;
@@ -41,8 +42,12 @@ export function searchReuseIdentity(
   includeSource = true,
 ): string {
   const input = productImageSearchInputSchema.parse(raw);
+  const identity = productImageSearchCacheIdentity(input);
   return stableJson({
-    ...productImageSearchCacheIdentity(input),
+    ...identity,
+    // The stored photo is reusable across changes to brochure copy. Color,
+    // capacity, and edition details still distinguish actual product variants.
+    ...(!includeSource ? { details: productVariantFacts(input).sort() } : {}),
     ...(includeSource ? { sourceUrl: input.sourceUrl.trim() } : {}),
   });
 }
