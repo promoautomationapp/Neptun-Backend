@@ -5,6 +5,7 @@ export interface Actor {
   userId: string;
   organizationId: string;
   email: string;
+  username?: string | null;
   name?: string;
   accountRole?: "staff" | "pm" | "admin" | "superadmin";
   role: "admin" | "editor" | "reviewer";
@@ -19,6 +20,7 @@ export function publicUser(actor: Actor) {
   return {
     id: actor.userId,
     email: actor.email,
+    username: actor.username ?? null,
     name: actor.name ?? "",
     role: actor.accountRole ?? actor.reviewRole,
     reviewRole: actor.reviewRole,

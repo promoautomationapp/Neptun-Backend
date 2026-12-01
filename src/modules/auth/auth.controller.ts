@@ -37,15 +37,22 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const password = z.string().min(1).max(512);
     const input = z
-      .object({
-        email: z.email().transform((x) => x.trim().toLowerCase()),
-        password: z.string().min(1).max(512),
-      })
+      .union([
+        z.object({
+          identifier: z.string().trim().min(1).max(254).toLowerCase(),
+          password,
+        }),
+        z.object({
+          email: z.string().trim().toLowerCase().pipe(z.email()),
+          password,
+        }),
+      ])
       .parse(body);
     const result = await this.commands.execute(
       new LoginCommand(
-        input.email,
+        "identifier" in input ? input.identifier : input.email,
         input.password,
         verifiedClientIp(request) ?? "local",
       ),

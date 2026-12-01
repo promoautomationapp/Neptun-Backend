@@ -13,7 +13,7 @@ import type { Actor } from "../domain/actor";
 
 export class LoginCommand extends Command<{ actor: Actor; token: string }> {
   constructor(
-    readonly email: string,
+    readonly identifier: string,
     readonly password: string,
     readonly ip: string,
   ) {
@@ -29,12 +29,12 @@ export class LoginHandler implements ICommandHandler<LoginCommand> {
   ) {}
   async execute(command: LoginCommand) {
     await this.identity.rateLimit(`login-ip:${command.ip}`, 60, 900);
+    const credentials = await this.repository.credentials(command.identifier);
     await this.identity.rateLimit(
-      `login-account:${command.ip}:${command.email}`,
+      `login-account:${command.ip}:${credentials?.actor.email ?? command.identifier}`,
       20,
       900,
     );
-    const credentials = await this.repository.credentials(command.email);
     let digest = credentials?.passwordHash;
     if (!digest) {
       const pending = (this.dummyHash ??= hash(
@@ -51,12 +51,15 @@ export class LoginHandler implements ICommandHandler<LoginCommand> {
     }
     const valid = await verify(digest, command.password);
     if (!credentials || !valid)
-      throw new UnauthorizedException("Incorrect email or password.");
+      throw new UnauthorizedException(
+        "Incorrect username, email, or password.",
+      );
     const token = randomBytes(32).toString("base64url");
     const actor = await this.repository.createSession(
       credentials.actor,
       token,
       credentials.passwordHash,
+      command.identifier.includes("@") ? null : command.identifier,
     );
     return { actor, token };
   }
@@ -90,7 +93,13 @@ export class SessionHandler implements IQueryHandler<SessionQuery> {
   }
 }
 export class MembersQuery extends Query<
-  { id: string; name: string; email: string; role: string; username: string }[]
+  {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    username: string | null;
+  }[]
 > {
   constructor(readonly organizationId: string) {
     super();

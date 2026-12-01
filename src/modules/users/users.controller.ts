@@ -17,6 +17,14 @@ import { workspaceAccessSchema } from "../auth/domain/workspace-access";
 import { IdentityService } from "./identity.service";
 import { verifiedClientIp } from "../../security/edge-proxy";
 const email = z.string().trim().toLowerCase().pipe(z.email());
+const username = z
+  .string()
+  .trim()
+  .regex(
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{2,31}$/,
+    "Use 3–32 letters, numbers, dots, underscores, or hyphens. Start with a letter or number.",
+  )
+  .toLowerCase();
 const name = z.string().trim().min(1).max(120);
 const role = z.enum(["staff", "pm", "admin"]);
 const token = z.string().min(20).max(256);
@@ -40,6 +48,7 @@ export class UsersController {
       z
         .object({
           email,
+          username: username.optional(),
           name,
           role,
           access: workspaceAccessSchema.nullable().optional(),
@@ -59,6 +68,7 @@ export class UsersController {
       z
         .object({
           name: name.optional(),
+          username: username.optional(),
           role: role.optional(),
           status: z.enum(["active", "disabled"]).optional(),
           access: workspaceAccessSchema.nullable().optional(),

@@ -9,6 +9,7 @@ interface UserRow {
   user_id: string;
   organization_id: string;
   email: string;
+  username: string | null;
   name: string;
   account_role: NonNullable<Actor["accountRole"]>;
   role: Actor["role"];
@@ -22,10 +23,11 @@ export class AuthRepository {
   private tokenHash(token: string): string {
     return createHmac("sha256", env.SESSION_SECRET).update(token).digest("hex");
   }
-  async credentials(email: string) {
+  async credentials(identifier: string) {
+    const field = identifier.includes("@") ? "email" : "username";
     const rows = await this.db.query<UserRow & { password_hash: string }>(
-      "SELECT u.id user_id,m.organization_id,u.email,u.name,u.password_hash,u.must_change_password,m.role,m.review_role,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END account_role,m.workspace_access FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.email=$1 AND m.status='active' AND u.email_verified_at IS NOT NULL ORDER BY m.organization_id LIMIT 1",
-      [email],
+      `SELECT u.id user_id,m.organization_id,u.email,u.username,u.name,u.password_hash,u.must_change_password,m.role,m.review_role,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END account_role,m.workspace_access FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.${field}=$1 AND m.status='active' AND u.email_verified_at IS NOT NULL ORDER BY m.organization_id LIMIT 1`,
+      [identifier],
     );
     const row = rows[0];
     return row
@@ -35,7 +37,7 @@ export class AuthRepository {
   async session(token: string): Promise<Actor | null> {
     if (!token || token.length > 256) return null;
     const rows = await this.db.query<UserRow>(
-      "SELECT u.id user_id,s.organization_id,u.email,u.name,u.must_change_password,m.role,m.review_role,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END account_role,m.workspace_access FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=s.user_id AND m.organization_id=s.organization_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.status='active' AND u.email_verified_at IS NOT NULL",
+      "SELECT u.id user_id,s.organization_id,u.email,u.username,u.name,u.must_change_password,m.role,m.review_role,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END account_role,m.workspace_access FROM sessions s JOIN users u ON u.id=s.user_id JOIN memberships m ON m.user_id=s.user_id AND m.organization_id=s.organization_id WHERE s.token_hash=$1 AND s.expires_at>now() AND m.status='active' AND u.email_verified_at IS NOT NULL",
       [this.tokenHash(token)],
     );
     return rows[0] ? this.actor(rows[0]) : null;
@@ -44,13 +46,19 @@ export class AuthRepository {
     actor: Actor,
     token: string,
     expectedPasswordHash: string,
+    expectedUsername: string | null = null,
   ): Promise<Actor> {
     return this.db.transaction(async (client) => {
       // Serialize against password changes, deactivation and role edits. Never issue a
       // session from credentials that became stale while Argon2 verification ran.
       const result = await client.query<UserRow>(
-        "SELECT u.id user_id,m.organization_id,u.email,u.name,u.must_change_password,m.role,m.review_role,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END account_role,m.workspace_access FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=$1 AND m.organization_id=$2 AND u.password_hash=$3 AND m.status='active' AND u.email_verified_at IS NOT NULL FOR UPDATE OF u,m",
-        [actor.userId, actor.organizationId, expectedPasswordHash],
+        "SELECT u.id user_id,m.organization_id,u.email,u.username,u.name,u.must_change_password,m.role,m.review_role,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END account_role,m.workspace_access FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=$1 AND m.organization_id=$2 AND u.password_hash=$3 AND ($4::text IS NULL OR u.username=$4) AND m.status='active' AND u.email_verified_at IS NOT NULL FOR UPDATE OF u,m",
+        [
+          actor.userId,
+          actor.organizationId,
+          expectedPasswordHash,
+          expectedUsername,
+        ],
       );
       const row = result.rows[0];
       if (!row)
@@ -78,9 +86,9 @@ export class AuthRepository {
       name: string;
       email: string;
       role: string;
-      username: string;
+      username: string | null;
     }>(
-      "SELECT u.id,u.name,u.email,split_part(u.email,'@',1) username,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.status='active' AND m.account_role<>'superadmin' AND u.email_verified_at IS NOT NULL ORDER BY u.email",
+      "SELECT u.id,u.name,u.email,u.username,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.status='active' AND m.account_role<>'superadmin' AND u.email_verified_at IS NOT NULL ORDER BY u.email",
       [organizationId],
     );
   }
@@ -89,6 +97,7 @@ export class AuthRepository {
       userId: row.user_id,
       organizationId: row.organization_id,
       email: row.email,
+      username: row.username,
       name: row.name,
       accountRole: row.account_role,
       role: row.account_role === "pm" ? "reviewer" : row.role,

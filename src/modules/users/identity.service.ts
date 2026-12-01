@@ -33,6 +33,7 @@ export type AccountRole = "staff" | "pm" | "admin" | "superadmin";
 interface UserRow {
   id: string;
   email: string;
+  username: string | null;
   name: string;
   account_role: AccountRole;
   status: "active" | "invited" | "disabled";
@@ -48,6 +49,7 @@ interface TokenRow {
   user_id: string;
   purpose: "invite" | "password-reset";
   email: string;
+  username: string | null;
   name: string;
   status: UserRow["status"];
   expires_at: Date;
@@ -62,9 +64,24 @@ const tokenError = () =>
   new BadRequestException(
     "This link or code is invalid or has expired. Request a new one.",
   );
+function rethrowUsernameConflict(error: unknown): never {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    error.code === "23505" &&
+    "constraint" in error &&
+    error.constraint === "users_username_unique"
+  )
+    throw new ConflictException(
+      "This username is already taken. Choose a different username.",
+    );
+  throw error;
+}
 const userView = (row: UserRow) => ({
   id: row.id,
   email: row.email,
+  username: row.username,
   name: row.name,
   role: row.account_role,
   status: row.status,
@@ -107,7 +124,7 @@ export class IdentityService {
   async list(actor: Actor) {
     this.assertAdmin(actor);
     const rows = await this.db.query<UserRow>(
-      "SELECT u.id,u.email,u.name,u.created_at,u.last_login_at,u.email_verified_at,m.account_role,m.status,m.invited_at,m.workspace_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND ($2 OR (m.account_role<>'superadmin' AND m.status<>'disabled')) ORDER BY CASE m.account_role WHEN 'superadmin' THEN 0 WHEN 'admin' THEN 1 WHEN 'pm' THEN 2 ELSE 3 END,u.email",
+      "SELECT u.id,u.email,u.username,u.name,u.created_at,u.last_login_at,u.email_verified_at,m.account_role,m.status,m.invited_at,m.workspace_access FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND ($2 OR (m.account_role<>'superadmin' AND m.status<>'disabled')) ORDER BY CASE m.account_role WHEN 'superadmin' THEN 0 WHEN 'admin' THEN 1 WHEN 'pm' THEN 2 ELSE 3 END,u.email",
       [actor.organizationId, actor.accountRole === "superadmin"],
     );
     return { users: rows.map(userView), emailConfigured: this.mail.configured };
@@ -160,6 +177,7 @@ export class IdentityService {
     actor: Actor,
     input: {
       email: string;
+      username?: string;
       name: string;
       role: Exclude<AccountRole, "superadmin">;
       access?: WorkspaceAccess | null;
@@ -187,10 +205,12 @@ export class IdentityService {
         type: argon2id,
       });
       const user = (
-        await client.query<{ id: string }>(
-          "INSERT INTO users(email,name,password_hash,must_change_password,email_verified_at) VALUES($1,$2,$3,false,NULL) RETURNING id",
-          [input.email, input.name, passwordHash],
-        )
+        await client
+          .query<{ id: string }>(
+            "INSERT INTO users(email,name,password_hash,must_change_password,email_verified_at,username) VALUES($1,$2,$3,false,NULL,$4) RETURNING id",
+            [input.email, input.name, passwordHash, input.username ?? null],
+          )
+          .catch(rethrowUsernameConflict)
       ).rows[0];
       if (!user) throw new Error("Could not create invitation.");
       const permission = rolePermissions(input.role);
@@ -224,7 +244,11 @@ export class IdentityService {
         user.id,
         actor.organizationId,
         "user.invited",
-        { role: input.role, access },
+        {
+          role: input.role,
+          access,
+          ...(input.username ? { username: input.username } : {}),
+        },
       );
       const rows = await client.query<UserRow>(
         "SELECT u.*,m.account_role,m.status,m.invited_at,m.workspace_access FROM users u JOIN memberships m ON m.user_id=u.id WHERE u.id=$1 AND m.organization_id=$2",
@@ -238,6 +262,7 @@ export class IdentityService {
     id: string,
     input: {
       name?: string;
+      username?: string;
       role?: Exclude<AccountRole, "superadmin">;
       status?: "active" | "disabled";
       access?: WorkspaceAccess | null;
@@ -295,10 +320,12 @@ export class IdentityService {
           );
       }
       const permission = rolePermissions(nextRole);
-      await client.query(
-        "UPDATE users SET name=COALESCE($2,name) WHERE id=$1",
-        [id, input.name ?? null],
-      );
+      await client
+        .query(
+          "UPDATE users SET name=COALESCE($2,name),username=COALESCE($3,username) WHERE id=$1",
+          [id, input.name ?? null, input.username ?? null],
+        )
+        .catch(rethrowUsernameConflict);
       await client.query(
         "UPDATE memberships SET account_role=$3,role=$4,review_role=$5,status=$6,workspace_access=$7 WHERE organization_id=$1 AND user_id=$2",
         [
@@ -333,6 +360,7 @@ export class IdentityService {
         user: userView({
           ...target,
           name: input.name ?? target.name,
+          username: input.username ?? target.username,
           account_role: nextRole,
           status: nextStatus,
           workspace_access: access,
@@ -405,7 +433,7 @@ export class IdentityService {
     purpose?: TokenRow["purpose"],
   ) {
     const result = await client.query<TokenRow>(
-      "SELECT t.*,u.email,u.name,m.status FROM account_tokens t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=t.user_id AND m.organization_id=t.organization_id WHERE t.token_hash=$1 AND t.consumed_at IS NULL AND t.expires_at>now() FOR UPDATE OF t,m,u",
+      "SELECT t.*,u.email,u.username,u.name,m.status FROM account_tokens t JOIN users u ON u.id=t.user_id JOIN memberships m ON m.user_id=t.user_id AND m.organization_id=t.organization_id WHERE t.token_hash=$1 AND t.consumed_at IS NULL AND t.expires_at>now() FOR UPDATE OF t,m,u",
       [digestIdentity(`token:${raw}`)],
     );
     const token = result.rows[0];
@@ -426,6 +454,7 @@ export class IdentityService {
       return {
         purpose: token.purpose,
         email: token.email,
+        ...(token.purpose === "invite" ? { username: token.username } : {}),
         name: token.name,
         expiresAt: token.expires_at,
         codeSent: Boolean(

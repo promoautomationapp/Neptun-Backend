@@ -29,6 +29,8 @@ describe("invitation-only workspace accounts", () => {
   let support: Agent;
   let other: Agent;
   const suffix = randomUUID();
+  const inviteUsername = `neptun.${suffix.slice(0, 8)}`;
+  const updatedUsername = `${inviteUsername}-team`;
   const password = "Strong original password 38219!";
   const newPassword = "Strong replacement password 91752!";
   let org: string;
@@ -180,10 +182,16 @@ describe("invitation-only workspace accounts", () => {
   test("invites are durable, token secrets encrypted, and pending users cannot sign in", async () => {
     const result = await admin
       .post("/api/team/users/invite")
-      .send({ email: addresses.invited, name: "Invited person", role: "staff" })
+      .send({
+        email: addresses.invited,
+        username: ` ${inviteUsername.toUpperCase()} `,
+        name: "Invited person",
+        role: "staff",
+      })
       .expect(201);
     invitedId = result.body.user.id;
     expect(result.body.user.status).toBe("invited");
+    expect(result.body.user.username).toBe(inviteUsername);
     const message = await latestEmail(addresses.invited, "invitation");
     inviteToken = new URL(message.url!).searchParams.get("token")!;
     expect(new URL(message.url!).pathname).toBe("/account/invitation");
@@ -205,6 +213,28 @@ describe("invitation-only workspace accounts", () => {
       .post("/api/team/login")
       .send({ email: addresses.invited, password })
       .expect(401);
+    await request(app.getHttpServer())
+      .post("/api/team/login")
+      .send({ identifier: inviteUsername, password })
+      .expect(401);
+    await other
+      .post("/api/team/users/invite")
+      .send({
+        email: `username-conflict-${suffix}@example.test`,
+        username: inviteUsername.toUpperCase(),
+        name: "Duplicate username",
+        role: "staff",
+      })
+      .expect(409);
+    await admin
+      .post("/api/team/users/invite")
+      .send({
+        email: `invalid-username-${suffix}@example.test`,
+        username: "contains@sign",
+        name: "Invalid username",
+        role: "staff",
+      })
+      .expect(400);
     await admin
       .post("/api/team/users/invite")
       .send({ email: addresses.invited, name: "Duplicate", role: "staff" })
@@ -363,15 +393,20 @@ describe("invitation-only workspace accounts", () => {
       })
       .expect(409);
   });
-  test("renaming a pending invite with an unchanged submitted role preserves its link", async () => {
+  test("changing a pending invite's name and username preserves its link", async () => {
     await admin
       .patch(`/api/team/users/${invitedId}`)
-      .send({ name: "Renamed invited colleague", role: "staff" })
+      .send({
+        name: "Renamed invited colleague",
+        username: updatedUsername,
+        role: "staff",
+      })
       .expect(200);
     const inspected = await request(app.getHttpServer())
       .get(`/api/team/account-token?token=${inviteToken}`)
       .expect(200);
     expect(inspected.body.name).toBe("Renamed invited colleague");
+    expect(inspected.body.username).toBe(updatedUsername);
     expect(inspected.body.purpose).toBe("invite");
     expect(
       (
@@ -444,6 +479,22 @@ describe("invitation-only workspace accounts", () => {
       .send({ email: addresses.invited, password: newPassword })
       .expect(201);
     expect(signed.body.user.mustChangePassword).toBe(false);
+    const usernameSignIn = await request(app.getHttpServer())
+      .post("/api/team/login")
+      .send({
+        identifier: ` ${updatedUsername.toUpperCase()} `,
+        password: newPassword,
+      })
+      .expect(201);
+    expect(usernameSignIn.body.user).toMatchObject({
+      id: invitedId,
+      email: addresses.invited,
+      username: updatedUsername,
+    });
+    await request(app.getHttpServer())
+      .post("/api/team/login")
+      .send({ identifier: inviteUsername, password: newPassword })
+      .expect(401);
   });
   test("forgot password does not disclose existence, resets require separate email code and invalidate all sessions", async () => {
     const known = await request(app.getHttpServer())

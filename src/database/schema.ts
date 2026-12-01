@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   uuid,
@@ -6,6 +7,7 @@ import {
   integer,
   timestamp,
   boolean,
+  check,
 } from "drizzle-orm/pg-core";
 import type { JsonObject } from "../shared/json";
 
@@ -15,17 +17,27 @@ export const organizations = pgTable("organizations", {
   slug: text("slug").notNull().unique(),
   settings: jsonb("settings").$type<JsonObject>().notNull().default({}),
 });
-export const users = pgTable("users", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  email: text("email").notNull().unique(),
-  name: text("name").notNull().default(""),
-  emailVerifiedAt: timestamp("email_verified_at", {
-    withTimezone: true,
-  }).defaultNow(),
-  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
-  passwordHash: text("password_hash").notNull(),
-  mustChangePassword: boolean("must_change_password").notNull().default(true),
-});
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    email: text("email").notNull().unique(),
+    username: text("username").unique("users_username_unique"),
+    name: text("name").notNull().default(""),
+    emailVerifiedAt: timestamp("email_verified_at", {
+      withTimezone: true,
+    }).defaultNow(),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    passwordHash: text("password_hash").notNull(),
+    mustChangePassword: boolean("must_change_password").notNull().default(true),
+  },
+  (table) => [
+    check(
+      "users_username_format_check",
+      sql`${table.username} COLLATE "C" ~ '^[a-z0-9][a-z0-9._-]{2,31}$'`,
+    ),
+  ],
+);
 export const campaigns = pgTable("campaigns", {
   id: text("id").notNull(),
   organizationId: uuid("organization_id").notNull(),
