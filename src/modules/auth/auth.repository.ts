@@ -86,9 +86,9 @@ export class AuthRepository {
       name: string;
       email: string;
       role: string;
-      username: string | null;
+      username: string;
     }>(
-      "SELECT u.id,u.name,u.email,u.username,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.status='active' AND m.account_role<>'superadmin' AND u.email_verified_at IS NOT NULL ORDER BY u.email",
+      "SELECT u.id,u.name,u.email,COALESCE(u.username,split_part(u.email,'@',1)) username,CASE WHEN m.account_role='staff' AND m.review_role='pm' THEN 'pm' ELSE m.account_role END role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.status='active' AND m.account_role<>'superadmin' AND u.email_verified_at IS NOT NULL ORDER BY u.email",
       [organizationId],
     );
   }

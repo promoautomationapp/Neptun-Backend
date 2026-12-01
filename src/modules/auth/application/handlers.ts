@@ -98,7 +98,7 @@ export class MembersQuery extends Query<
     name: string;
     email: string;
     role: string;
-    username: string | null;
+    username: string;
   }[]
 > {
   constructor(readonly organizationId: string) {
