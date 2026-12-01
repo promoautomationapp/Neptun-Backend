@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { withImageConversion } from "../../security/image-work";
 
 export class ProductCutoutValidationError extends Error {
@@ -9,9 +9,61 @@ export class ProductCutoutValidationError extends Error {
   }
 }
 
-/** Validate exterior transparency, then remove only wholly transparent padding.
- * Never infer background from white/color: white products, glass, screen content
- * and even faint alpha pixels must all survive unchanged. */
+type PixelBox = { left: number; top: number; width: number; height: number };
+
+async function containsFramedStudioBackdrop(image: Sharp, frame: PixelBox) {
+  if (frame.width < 24 || frame.height < 24) return false;
+  const {
+    data,
+    info: { width, height },
+  } = await image
+    .clone()
+    .extract(frame)
+    .resize(112, 112, { fit: "inside", withoutEnlargement: true })
+    .toColourspace("srgb")
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const [red, green, blue] = data.subarray(0, 3);
+  const channels = [red!, green!, blue!];
+  if (
+    Math.min(...channels) < 175 ||
+    Math.max(...channels) - Math.min(...channels) > 15
+  )
+    return false;
+  const edgeX = Math.max(2, Math.round(width * 0.085));
+  const edgeY = Math.max(2, Math.round(height * 0.085));
+  let edgePixels = 0;
+  let mattePixels = 0;
+  let clearPixels = 0;
+  let offMatte = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      const opaque = data[offset + 3]! >= 248;
+      const matches =
+        opaque &&
+        Math.abs(data[offset]! - red!) <= 10 &&
+        Math.abs(data[offset + 1]! - green!) <= 10 &&
+        Math.abs(data[offset + 2]! - blue!) <= 10;
+      if (!opaque) clearPixels++;
+      if (opaque && !matches) offMatte++;
+      if (x < edgeX || y < edgeY || x >= width - edgeX || y >= height - edgeY) {
+        edgePixels++;
+        if (matches) mattePixels++;
+      }
+    }
+  }
+  const pixels = width * height;
+  return (
+    mattePixels >= edgePixels * 0.985 &&
+    clearPixels < pixels * 0.015 &&
+    offMatte >= pixels * 0.12
+  );
+}
+
+/** Validate the cutout and trim wholly transparent padding. Rejected images
+ * retain the original photo through the existing review workflow. */
 export async function validateProductCutout(bytes: Buffer): Promise<Buffer> {
   return withImageConversion(async () => {
     try {
@@ -72,6 +124,17 @@ export async function validateProductCutout(bytes: Buffer): Promise<Buffer> {
         clearBorder < borderPixels * 0.25 ||
         right < left ||
         bottom < top
+      )
+        throw new ProductCutoutValidationError();
+
+      // A flat rectangle with a transparent border still has a studio matte.
+      if (
+        await containsFramedStudioBackdrop(image, {
+          left,
+          top,
+          width: right - left + 1,
+          height: bottom - top + 1,
+        })
       )
         throw new ProductCutoutValidationError();
 

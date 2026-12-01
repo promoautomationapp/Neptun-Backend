@@ -83,3 +83,14 @@ test("a translucent coloured backdrop with clear outer borders is rejected, not 
     ProductCutoutValidationError,
   );
 });
+
+test("a neutral photo rectangle with nominal transparent padding is rejected", async () => {
+  const bytes = await png(100, 100, (x, y) => {
+    if (x < 6 || y < 6 || x >= 94 || y >= 94) return clear;
+    if (x >= 24 && y >= 24 && x < 76 && y < 76) return [25, 80, 140, 255];
+    return [231, 232, 230, 255];
+  });
+  await expect(validateProductCutout(bytes)).rejects.toBeInstanceOf(
+    ProductCutoutValidationError,
+  );
+});
