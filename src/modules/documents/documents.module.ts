@@ -111,6 +111,10 @@ export class DocumentsController {
     );
     return { ok: true };
   }
+  @Get("campaigns/:id/history")
+  async campaignHistory(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    return { events: await this.repository.campaignHistory(req.actor, identifier.parse(id)) };
+  }
   @Delete("campaigns/:id") removeCampaign(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,

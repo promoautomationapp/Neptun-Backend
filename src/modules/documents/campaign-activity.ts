@@ -13,6 +13,7 @@ export const campaignExportInput = z
     page: z.number().int().min(1).max(9999).optional(),
     revision: z.number().int().positive().optional(),
     pendingChanges: z.boolean(),
+    compression: z.enum(["compact", "lossless"]).optional(),
     outcome: z.enum(["started", "failed"]),
     occurredAt: z.iso.datetime(),
   })
@@ -44,7 +45,21 @@ const metadataFields = new Set([
   "reviewComments",
   "disabledAt",
   "disabledBy",
+  "brochureRecovery",
 ]);
+
+function recoveryItems(campaign: JsonObject) {
+  return new Map(
+    objects(campaign.brochureRecovery).flatMap((item) => {
+      if (
+        typeof item.id !== "string" ||
+        !["product", "page", "stores", "back"].includes(String(item.kind))
+      )
+        return [];
+      return [[item.id, item] as const];
+    }),
+  );
+}
 
 function productChange(field: string) {
   if (
@@ -104,6 +119,22 @@ export function campaignEditContext(
   revision: number,
 ): JsonObject | null {
   const sections = new Set<string>();
+  const priorRecovery = recoveryItems(before);
+  const deletions: JsonObject[] = [];
+  const restorations: JsonObject[] = [];
+  for (const [id, item] of recoveryItems(after)) {
+    const prior = priorRecovery.get(id);
+    const context = {
+      id,
+      kind: String(item.kind),
+      title: String(item.title ?? "").slice(0, 150),
+      ...(typeof item.pageNumber === "number" ? { page: item.pageNumber } : {}),
+    };
+    if (!prior) deletions.push(context);
+    if (item.restoredAt && !prior?.restoredAt) restorations.push(context);
+  }
+  if (deletions.length) sections.add("removed");
+  if (restorations.length) sections.add("restored");
   const products = [];
   const previousProducts = objects(before.products);
   const nextProducts = objects(after.products);
@@ -185,7 +216,18 @@ export function campaignEditContext(
     products,
     artworkPages,
     bannerSavings,
+    deletions,
+    restorations,
   };
+}
+
+export function campaignEditAction(context: JsonObject) {
+  const deletions = objects(context.deletions);
+  const restorations = objects(context.restorations);
+  if (deletions.length + restorations.length !== 1) return "campaign.edit";
+  const item = (deletions[0] ?? restorations[0])!;
+  const verb = deletions.length ? "delete" : "restore";
+  return `campaign.${verb}-${item.kind === "product" ? "product" : "page"}`;
 }
 
 export async function recordCampaignActivity(

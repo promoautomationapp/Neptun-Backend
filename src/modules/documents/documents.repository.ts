@@ -29,6 +29,7 @@ import { databasePrice } from "../../shared/price";
 import { enqueueRejectedCutoutCleanup } from "../ai/cutout-rejection";
 import { applyPostReviewChanges } from "./domain/post-review";
 import {
+  campaignEditAction,
   campaignEditContext,
   recordCampaignActivity,
   type CampaignExportInput,
@@ -212,7 +213,7 @@ export class DocumentsRepository {
           );
           if (context)
             await recordCampaignActivity(
-              client, actor, input.id, "campaign.edit", "/api/team/campaigns",
+              client, actor, input.id, campaignEditAction(context), "/api/team/campaigns",
               context, 201, sourceIp,
             );
         }
@@ -255,6 +256,34 @@ export class DocumentsRepository {
         sourceIp, `campaign-export:${actor.userId}:${eventId}`,
       );
     });
+  }
+  async campaignHistory(actor: Actor, id: string) {
+    const present = await this.db.query(
+      "SELECT 1 FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL",
+      [actor.organizationId, id],
+    );
+    if (!present.length) throw new NotFoundException("Document not found.");
+    return this.db.query<{
+      id: string;
+      action: string;
+      actor: string;
+      occurredAt: Date;
+      page: number | null;
+      sections: string[] | null;
+      failed: boolean;
+    }>(`
+      SELECT a.id,a.action,
+        CASE WHEN a.actor_role='superadmin' AND NOT $3 THEN 'Support'
+             ELSE coalesce(u.name, '') END AS actor,
+        coalesce((a.context->>'occurredAt')::timestamptz, a.created_at) AS "occurredAt",
+        (a.context->>'page')::integer AS page,
+        a.context->'sections' AS sections, a.status_code>=400 AS failed
+      FROM activity_audit a LEFT JOIN users u ON u.id=a.actor_id
+      WHERE a.organization_id=$1 AND a.target_type='campaign' AND a.target_id=$2
+        AND (a.action IN ('campaign.edit','campaign.delete-product','campaign.delete-page','campaign.restore-product','campaign.restore-page')
+          OR a.action LIKE 'campaign.export.%')
+      ORDER BY a.created_at DESC, a.id DESC LIMIT 100`,
+    [actor.organizationId, id, actor.accountRole === "superadmin"]);
   }
   async remove(
     actor: Actor,
