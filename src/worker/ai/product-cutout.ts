@@ -62,11 +62,59 @@ async function containsFramedStudioBackdrop(image: Sharp, frame: PixelBox) {
   );
 }
 
+/** Pixels in a closed cabinet must stay visible through the opening. Keep
+ * exterior transparency and preserve the RGB the cutout already contains. */
+export async function preserveCutoutInterior(bytes: Buffer): Promise<Buffer> {
+  const { data, info } = await sharp(bytes, { limitInputPixels: 4_000_000 })
+    .toColourspace("srgb")
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const { width, height } = info;
+  const size = width * height;
+  const exterior = new Uint8Array(size);
+  const pending = new Int32Array(size);
+  let length = 0;
+  const visit = (index: number) => {
+    if (exterior[index] || data[index * 4 + 3]! >= 96) return;
+    exterior[index] = 1;
+    pending[length++] = index;
+  };
+  for (let x = 0; x < width; x++) {
+    visit(x);
+    visit(size - width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    visit(y * width);
+    visit(y * width + width - 1);
+  }
+  for (let i = 0; i < length; i++) {
+    const index = pending[i]!;
+    const x = index % width;
+    if (x > 0) visit(index - 1);
+    if (x < width - 1) visit(index + 1);
+    if (index >= width) visit(index - width);
+    if (index < size - width) visit(index + width);
+  }
+  let changed = false;
+  for (let index = 0; index < size; index++) {
+    const offset = index * 4 + 3;
+    if (exterior[index] || data[offset]! >= 96) continue;
+    data[offset] = 255;
+    changed = true;
+  }
+  return changed ? sharp(data, { raw: info }).png().toBuffer() : bytes;
+}
+
 /** Validate the cutout and trim wholly transparent padding. Rejected images
  * retain the original photo through the existing review workflow. */
-export async function validateProductCutout(bytes: Buffer): Promise<Buffer> {
+export async function validateProductCutout(
+  bytes: Buffer,
+  { preserveInterior = false } = {},
+): Promise<Buffer> {
   return withImageConversion(async () => {
     try {
+      if (preserveInterior) bytes = await preserveCutoutInterior(bytes);
       const image = sharp(bytes, { limitInputPixels: 40_000_000 });
       const metadata = await image.metadata();
       const { width, height } = metadata;

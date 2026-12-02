@@ -3,6 +3,7 @@ import type { Database } from "../../database/database";
 import type { JsonObject } from "../../shared/json";
 import { sourceReference } from "../assets/document-assets";
 import { imageInputSchema } from "./domain/params";
+import { hasEnclosedProductInterior } from "./domain/image-preparation";
 import {
   CUTOUT_VALIDATION_VERSION,
   validatedCutoutResult,
@@ -54,6 +55,7 @@ export async function findReusableCutouts(
           reference === null ||
           Boolean(reference.alias && /^https?:\/\//i.test(reference.alias)),
         instructions: (item.instructions ?? "").trim(),
+        preserve_interior: hasEnclosedProductInterior(item),
       },
     ];
   });
@@ -61,7 +63,7 @@ export async function findReusableCutouts(
   const rows = await db.query<ReuseRow>(
     `WITH incoming AS (
       SELECT * FROM jsonb_to_recordset($2::jsonb)
-        AS i(key text,image text,source_id uuid,source_alias text,external boolean,instructions text)
+        AS i(key text,image text,source_id uuid,source_alias text,external boolean,instructions text,preserve_interior boolean)
     )
     SELECT saved.*,i.key AS matched_key FROM incoming i
     LEFT JOIN asset_aliases alias ON alias.organization_id=$1::uuid AND alias.source_path=i.source_alias
@@ -80,6 +82,7 @@ export async function findReusableCutouts(
         AND r.output_json @> jsonb_build_object('cutoutValidated',true,'cutoutValidationVersion',$3::int,
           'annotationCleanup',true,'annotationHandling','editable-overlays')
         AND r.output_json->>'cutoutRejected' IS DISTINCT FROM 'true'
+        AND (NOT i.preserve_interior OR r.output_json @> '{"preservedInterior":true}'::jsonb)
         AND (
           (original.id IS NOT NULL AND (source.sha256=original.sha256 OR r.params_json->>'image'='/api/assets/' || original.id::text))
           OR (i.external AND r.params_json->>'image'=i.image)

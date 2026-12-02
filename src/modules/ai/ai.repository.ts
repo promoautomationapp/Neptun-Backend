@@ -6,6 +6,7 @@ import {
   guardCutoutCooldown,
   reusableScreenGeometry,
 } from "./ai-reuse-policy";
+import { hasEnclosedProductInterior } from "./domain/image-preparation";
 import { findReusableCutouts, type CutoutReuseItem } from "./cutout-reuse";
 import { normalizeAiParams } from "./domain/params";
 import { reserveBillableAiRequest } from "../../security/request-limits";
@@ -156,6 +157,10 @@ export class AiRepository {
           ? {
               image: canonicalSource ?? "",
               instructions: String(params.instructions || "").trim(),
+              ...(hasEnclosedProductInterior({
+                name: String(params.name || ""),
+                category: String(params.category || ""),
+              }) ? { preserveInterior: true } : {}),
             }
           : request.operation === "product_image_search"
             ? {

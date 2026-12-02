@@ -15,6 +15,7 @@ import type { JsonObject } from "../../shared/json";
 import { jsonObject } from "../../shared/json";
 import type { AiOperation } from "../../modules/ai/domain/request";
 import {
+  hasEnclosedProductInterior,
   productCutoutContext,
   productCutoutMetadata,
   productCutoutPrompt,
@@ -490,10 +491,13 @@ export class OpenAiProvider implements AiProvider {
       if (!base64) throw new ProviderUncertainError();
       let bytes: Buffer = Buffer.from(base64, "base64");
       if (operation === "cutout") {
-        bytes = await validateProductCutout(bytes);
+        const input = imageSchema.parse(params);
+        const preserveInterior = hasEnclosedProductInterior(input);
+        bytes = await validateProductCutout(bytes, { preserveInterior });
         metadata = {
           ...metadata,
           cutoutValidated: true,
+          ...(preserveInterior ? { preservedInterior: true } : {}),
           cutoutValidationVersion: CUTOUT_VALIDATION_VERSION,
         };
       }
