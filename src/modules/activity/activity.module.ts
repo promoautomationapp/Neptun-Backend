@@ -90,6 +90,7 @@ export function activityEntry(request: Request): Entry | null {
     return null;
   // Notification acknowledgements are audited once per changed row in their transaction.
   if (route.startsWith("/api/notifications")) return null;
+  if (route === "/api/team/campaigns/:id/exports") return null;
   const body = object(request.body),
     params = object(request.params);
   const id = identifier(params.id);
@@ -209,11 +210,11 @@ export class ActivityRepository {
     const includeSupport = actor.accountRole === "superadmin";
     const history = `WITH history AS (
       SELECT a.id,a.organization_id,a.actor_id,a.actor_role,a.action,a.target_type,a.target_id,a.method,a.route,
-        host(a.source_ip) source_ip,a.status_code,a.duration_ms,a.request_id,a.created_at,'activity' source
+        host(a.source_ip) source_ip,a.status_code,a.duration_ms,a.request_id,a.created_at,'activity' source,a.context
       FROM activity_audit a WHERE ($2 OR a.organization_id=$1)
       UNION ALL
       SELECT a.id,a.organization_id,coalesce(a.actor_id,a.user_id),coalesce(m.account_role,'staff'),a.action,'user',a.user_id::text,
-        NULL,NULL,NULL,NULL,NULL,NULL,a.created_at,'account-history'
+        NULL,NULL,NULL,NULL,NULL,NULL,a.created_at,'account-history',NULL::jsonb
       FROM account_audit a LEFT JOIN memberships m ON m.organization_id=a.organization_id AND m.user_id=coalesce(a.actor_id,a.user_id)
       WHERE ($2 OR a.organization_id=$1)
     ), visible AS (
@@ -228,7 +229,7 @@ export class ActivityRepository {
       AND ($4::date IS NULL OR created_at<(($4::date+1)::timestamp AT TIME ZONE 'Europe/Belgrade'))
       AND ($5::uuid IS NULL OR actor_id=$5) AND ($6='' OR action=$6)
       AND ($7='' OR ($7='success' AND (status_code<400 OR source='account-history')) OR ($7='failure' AND status_code>=400))
-      AND ($8='' OR concat_ws(' ',actor_name,actor_email,action,target_type,target_id,source_ip) ILIKE '%'||$8||'%')`;
+      AND ($8='' OR concat_ws(' ',actor_name,actor_email,action,target_type,target_id,source_ip,context::text) ILIKE '%'||$8||'%')`;
     const values = [
       actor.organizationId,
       includeSupport,
@@ -262,6 +263,7 @@ export class ActivityRepository {
       request_id: string | null;
       created_at: Date;
       source: string;
+      context: unknown;
     }>(
       `${history} SELECT * FROM visible ${conditions} ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10`,
       [...values, filters.limit, (filters.page - 1) * filters.limit],
@@ -310,6 +312,7 @@ export class ActivityRepository {
         requestId: row.request_id,
         createdAt: row.created_at.toISOString(),
         source: row.source,
+        context: row.context,
       })),
     };
   }

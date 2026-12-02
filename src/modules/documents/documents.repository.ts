@@ -29,6 +29,11 @@ import { databasePrice } from "../../shared/price";
 import { enqueueRejectedCutoutCleanup } from "../ai/cutout-rejection";
 import { applyPostReviewChanges } from "./domain/post-review";
 import {
+  campaignEditContext,
+  recordCampaignActivity,
+  type CampaignExportInput,
+} from "./campaign-activity";
+import {
   privateIdentityQuery,
   redactPrivateText,
   type PrivateIdentity,
@@ -73,6 +78,7 @@ export class DocumentsRepository {
     kind: DocumentKind,
     input: Campaign | Post,
     importing = false,
+    sourceIp?: string,
   ): Promise<Campaign | Post> {
     if (kind === "post") requireWorkspaceAccess(actor, "canViewSocialPosts");
     const parsed =
@@ -197,12 +203,25 @@ export class DocumentsRepository {
         version,
         document,
       );
-      if (kind === "campaign")
+      if (kind === "campaign") {
+        if (!importing) {
+          const context = campaignEditContext(
+            existing?.layout ?? {},
+            document,
+            version,
+          );
+          if (context)
+            await recordCampaignActivity(
+              client, actor, input.id, "campaign.edit", "/api/team/campaigns",
+              context, 201, sourceIp,
+            );
+        }
         await this.projections(
           client,
           actor.organizationId,
           campaignSchema.parse(document),
         );
+      }
       for (const event of postEvents)
         await this.notifications.review(
           client,
@@ -215,6 +234,26 @@ export class DocumentsRepository {
       return kind === "campaign"
         ? campaignSchema.parse(document)
         : postSchema.parse(document);
+    });
+  }
+  async logExport(
+    actor: Actor,
+    id: string,
+    event: CampaignExportInput,
+    sourceIp?: string,
+  ) {
+    await this.db.transaction(async (client) => {
+      const result = await client.query(
+        "SELECT 1 FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL",
+        [actor.organizationId, id],
+      );
+      if (!result.rowCount) throw new NotFoundException("Document not found.");
+      const { id: eventId, ...context } = event;
+      await recordCampaignActivity(
+        client, actor, id, `campaign.export.${event.format}`,
+        "/api/team/campaigns/:id/exports", context, event.outcome === "failed" ? 500 : 200,
+        sourceIp, `campaign-export:${actor.userId}:${eventId}`,
+      );
     });
   }
   async remove(

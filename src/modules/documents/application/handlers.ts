@@ -29,6 +29,7 @@ export class SaveDocumentCommand extends Command<Campaign | Post> {
     readonly actor: Actor,
     readonly kind: DocumentKind,
     readonly document: Campaign | Post,
+    readonly sourceIp?: string,
   ) {
     super();
   }
@@ -98,7 +99,13 @@ export class SaveDocumentHandler implements ICommandHandler<SaveDocumentCommand>
     private readonly repository: DocumentsRepository,
   ) {}
   execute(command: SaveDocumentCommand) {
-    return this.repository.save(command.actor, command.kind, command.document);
+    return this.repository.save(
+      command.actor,
+      command.kind,
+      command.document,
+      false,
+      command.sourceIp,
+    );
   }
 }
 @CommandHandler(RemoveDocumentCommand)

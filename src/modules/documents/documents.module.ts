@@ -9,6 +9,7 @@ import {
   Param,
   Query as QueryParam,
   Inject,
+  HttpCode,
 } from "@nestjs/common";
 import { z } from "zod";
 import { requireWorkspaceAccess } from "../auth/domain/workspace-access";
@@ -21,6 +22,7 @@ import { reviewInput } from "./domain/review";
 import { DocumentAssets } from "../assets/document-assets";
 import { DocumentVisibility } from "./document-visibility";
 import { DocumentsRepository } from "./documents.repository";
+import { campaignExportInput } from "./campaign-activity";
 import {
   CampaignPresenceController,
   CampaignPresenceRepository,
@@ -42,6 +44,7 @@ export class DocumentsController {
     @Inject(QueryBus) private readonly queries: QueryBus,
     @Inject(CommandBus) private readonly commands: CommandBus,
     @Inject(DocumentVisibility) private readonly visibility: DocumentVisibility,
+    @Inject(DocumentsRepository) private readonly repository: DocumentsRepository,
   ) {}
   @Get("campaigns") async campaigns(
     @Req() req: AuthenticatedRequest,
@@ -88,10 +91,25 @@ export class DocumentsController {
       campaign: await this.visibility.forActor(
         req.actor,
         await this.commands.execute(
-          new SaveDocumentCommand(req.actor, "campaign", campaign),
+          new SaveDocumentCommand(req.actor, "campaign", campaign, req.ip),
         ),
       ),
     };
+  }
+  @Post("campaigns/:id/exports")
+  @HttpCode(200)
+  async recordExport(
+    @Req() req: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    await this.repository.logExport(
+      req.actor,
+      identifier.parse(id),
+      campaignExportInput.parse(body),
+      req.ip,
+    );
+    return { ok: true };
   }
   @Delete("campaigns/:id") removeCampaign(
     @Req() req: AuthenticatedRequest,
