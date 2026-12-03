@@ -24,6 +24,13 @@ import type {
 } from "./domain/document";
 import { applyReview } from "./domain/review";
 import { mergeCampaignEdits } from "./domain/merge-campaign-edits";
+import {
+  applyBrochureEditingAccess,
+  preserveBrochureEditingAccess,
+  requireBrochureEditing,
+  type BrochureEditingAccessInput,
+  type BrochureEditingState,
+} from "./domain/brochure-editing-access";
 import type { ReviewInput } from "./domain/review";
 import type { JsonObject } from "../../shared/json";
 import { databasePrice } from "../../shared/price";
@@ -107,6 +114,10 @@ export class DocumentsRepository {
       ).rows[0];
       if (existing?.deleted_at) this.disabled(actor);
       if (importing && existing) return documentSnapshot(existing, kind);
+      const prior = kind === "campaign" && existing
+        ? campaignSchema.parse(documentSnapshot(existing, "campaign"))
+        : undefined;
+      if (kind === "campaign" && !importing) requireBrochureEditing(actor, prior);
       if (existing && input.version !== existing.version) {
         const merged = kind === "campaign" && input.version !== undefined &&
           input.version < existing.version
@@ -127,6 +138,7 @@ export class DocumentsRepository {
           error: "The document version is no longer available.",
           code: "VERSION_CONFLICT",
         });
+      if (kind === "campaign") preserveBrochureEditingAccess(document, prior, importing);
       await lockDocumentAssets(client, actor.organizationId, document);
       let postEvents: ReturnType<typeof applyPostReviewChanges>["events"] = [];
       if (kind === "post" && !importing) {
@@ -155,9 +167,6 @@ export class DocumentsRepository {
         postEvents = authorized.events;
       }
       if (kind === "campaign") {
-        const prior = existing
-          ? campaignSchema.parse(existing.layout)
-          : undefined;
         document.status = importing
           ? (parsed.status ?? "in_progress")
           : (existing?.status ??
@@ -262,6 +271,66 @@ export class DocumentsRepository {
     if (!original?.success) return null;
     return campaignSchema.parse(mergeCampaignEdits(original.data, current.layout, draft));
   }
+  async getBrochureEditingAccess(actor: Actor, id: string): Promise<BrochureEditingState> {
+    const [row] = await this.db.query<{
+      brochureWorkflowVersion: Campaign["brochureWorkflowVersion"] | null;
+      pmCanEditBrochure: Campaign["pmCanEditBrochure"] | null;
+      brochureEditLock: Campaign["brochureEditLock"] | null;
+      version: number;
+    }>(`
+      SELECT layout->'brochureWorkflowVersion' AS "brochureWorkflowVersion",
+        layout->'pmCanEditBrochure' AS "pmCanEditBrochure",
+        layout->'brochureEditLock' AS "brochureEditLock",version
+      FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL`,
+      [actor.organizationId, id],
+    );
+    if (!row) throw new NotFoundException("Campaign not found.");
+    return row.brochureWorkflowVersion === 1 ? {
+      version: row.version,
+      brochureWorkflowVersion: 1 as const,
+      ...(typeof row.pmCanEditBrochure === "boolean" ? { pmCanEditBrochure: row.pmCanEditBrochure } : {}),
+      ...(row.brochureEditLock ? { brochureEditLock: row.brochureEditLock } : {}),
+    } : { version: row.version };
+  }
+  async changeBrochureEditingAccess(
+    actor: Actor,
+    id: string,
+    input: BrochureEditingAccessInput,
+    sourceIp?: string,
+  ): Promise<Campaign> {
+    return this.db.transaction(async (client) => {
+      const org = actor.organizationId;
+      await this.lock(client, org, "campaign", id);
+      const row = (await client.query<DocumentRow>(
+        "SELECT id,layout,status,version,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
+        [org, id],
+      )).rows[0];
+      if (!row) throw new NotFoundException("Campaign not found.");
+      const current = campaignSchema.parse(documentSnapshot(row, "campaign"));
+      const now = new Date().toISOString();
+      const next = applyBrochureEditingAccess(current, actor, input, now);
+      if (next === current) return current;
+      next.version = row.version + 1;
+      next.updatedAt = now;
+      next.updatedBy = actor.email;
+      await client.query(
+        "UPDATE campaigns SET layout=$3,version=$4,updated_at=$5 WHERE organization_id=$1 AND id=$2",
+        [org, id, next, next.version, now],
+      );
+      await client.query(
+        "UPDATE brochures SET layout=$3,version=$4,updated_at=$5 WHERE organization_id=$1 AND id=$2",
+        [org, id, next, next.version, now],
+      );
+      await this.version(client, org, "campaign", id, next.version, next);
+      await recordCampaignActivity(
+        client, actor, id, `campaign.${input.action}`,
+        "/api/team/campaigns/:id/editing-access",
+        { revision: next.version, ...(input.action === "pm-access" ? { enabled: input.enabled } : {}) },
+        200, sourceIp,
+      );
+      return next;
+    });
+  }
   async logExport(
     actor: Actor,
     id: string,
@@ -333,6 +402,8 @@ export class DocumentsRepository {
           throw new NotFoundException("Document not found.");
         return { deleted: false };
       }
+      if (kind === "campaign")
+        requireBrochureEditing(actor, campaignSchema.parse(documentSnapshot(row, "campaign")));
       this.checkVersion(row, version);
       const at = new Date().toISOString();
       const document = {

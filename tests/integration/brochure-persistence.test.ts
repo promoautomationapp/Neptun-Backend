@@ -1,5 +1,9 @@
 import "reflect-metadata";
-import { BadRequestException, ConflictException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from "@nestjs/common";
 import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { createHash, randomUUID } from "node:crypto";
@@ -75,6 +79,138 @@ describe("complete brochure persistence", () => {
 
   afterAll(async () => {
     await app?.close();
+  });
+
+  test("new brochures serialize lock acquisition and enforce editing access on stale saves while retaining PM comments", async () => {
+    async function teamMember(
+      accountRole: "staff" | "pm" | "admin",
+    ): Promise<Actor> {
+      const email = `${accountRole}-${randomUUID()}@example.test`;
+      const [user] = await db.query<{ id: string }>(
+        "INSERT INTO users(email,password_hash,must_change_password) VALUES($1,'unused-test-hash',false) RETURNING id",
+        [email],
+      );
+      return {
+        ...actor,
+        userId: user!.id,
+        email,
+        name: accountRole,
+        accountRole,
+        role:
+          accountRole === "pm"
+            ? "reviewer"
+            : accountRole === "staff"
+              ? "editor"
+              : "admin",
+        reviewRole: accountRole === "pm" ? "pm" : "staff",
+      };
+    }
+    const [colleague, pm, admin] = await Promise.all([
+      teamMember("staff"),
+      teamMember("pm"),
+      teamMember("admin"),
+    ]);
+    const legacyInput = campaignSchema.parse({
+      id: randomUUID(),
+      name: "Legacy",
+      products: [],
+    });
+    const legacy = (await documents.save(
+      actor,
+      "campaign",
+      legacyInput,
+      true,
+    )) as Campaign;
+    await expect(
+      documents.save(pm, "campaign", {
+        ...legacy,
+        name: "Legacy still editable",
+        brochureWorkflowVersion: 1,
+      }),
+    ).resolves.not.toHaveProperty("brochureWorkflowVersion");
+    await expect(
+      documents.save(pm, "campaign", { ...legacyInput, id: randomUUID() }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const input = { ...legacyInput, id: randomUUID() };
+    const created = (await documents.save(
+      actor,
+      "campaign",
+      input,
+    )) as Campaign;
+    expect(created.brochureWorkflowVersion).toBe(1);
+    await expect(
+      documents.save(pm, "campaign", {
+        ...created,
+        pmCanEditBrochure: true,
+        name: "Forbidden",
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      documents.changeBrochureEditingAccess(colleague, created.id, {
+        action: "pm-access",
+        enabled: true,
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    const enabled = await documents.changeBrochureEditingAccess(
+      admin,
+      created.id,
+      { action: "pm-access", enabled: true },
+    );
+    const edited = (await documents.save(pm, "campaign", {
+      ...enabled,
+      name: "PM allowed",
+    })) as Campaign;
+
+    const attempts = await Promise.allSettled([
+      documents.changeBrochureEditingAccess(actor, created.id, {
+        action: "lock",
+      }),
+      documents.changeBrochureEditingAccess(colleague, created.id, {
+        action: "lock",
+      }),
+    ]);
+    expect(
+      attempts.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    expect(
+      attempts.find((result) => result.status === "rejected")?.reason,
+    ).toBeInstanceOf(ConflictException);
+    const lock = await documents.getBrochureEditingAccess(actor, created.id);
+    const [owner, other] =
+      lock.brochureEditLock?.ownerId === actor.userId
+        ? [actor, colleague]
+        : [colleague, actor];
+    expect(lock.brochureEditLock?.ownerId).toBe(owner.userId);
+    await expect(
+      documents.save(other, "campaign", { ...edited, name: "Stale edit" }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      documents.remove(other, "campaign", created.id),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      documents.changeBrochureEditingAccess(other, created.id, {
+        action: "unlock",
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    const note = await documents.review(pm, created.id, {
+      action: "comment",
+      text: "Please check the cover",
+      pageIndex: 0,
+    });
+    const lockedSave = (await documents.save(owner, "campaign", {
+      ...edited,
+      name: "Lock owner edit",
+    })) as Campaign;
+    expect(lockedSave.brochureEditLock?.ownerId).toBe(owner.userId);
+    expect(lockedSave.reviewComments).toEqual(note.reviewComments);
+    const unlocked = await documents.changeBrochureEditingAccess(
+      admin,
+      created.id,
+      { action: "unlock" },
+    );
+    expect(unlocked).not.toHaveProperty("brochureEditLock");
+    expect(unlocked.name).toBe("Lock owner edit");
   });
 
   test("a full campaign round-trips through JSONB, projections and immutable versions with recursive asset deduplication", async () => {

@@ -90,7 +90,7 @@ export function activityEntry(request: Request): Entry | null {
     return null;
   // Notification acknowledgements are audited once per changed row in their transaction.
   if (route.startsWith("/api/notifications")) return null;
-  if (route === "/api/team/campaigns/:id/exports") return null;
+  if (route === "/api/team/campaigns/:id/exports" || route === "/api/team/campaigns/:id/editing-access") return null;
   const body = object(request.body),
     params = object(request.params);
   const id = identifier(params.id);

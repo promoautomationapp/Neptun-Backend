@@ -9,6 +9,7 @@ import {
   Param,
   Query as QueryParam,
   Inject,
+  Header,
   HttpCode,
 } from "@nestjs/common";
 import { z } from "zod";
@@ -23,6 +24,7 @@ import { DocumentAssets } from "../assets/document-assets";
 import { DocumentVisibility } from "./document-visibility";
 import { DocumentsRepository } from "./documents.repository";
 import { campaignExportInput } from "./campaign-activity";
+import { brochureEditingAccessInput } from "./domain/brochure-editing-access";
 import {
   CampaignPresenceController,
   CampaignPresenceRepository,
@@ -95,6 +97,23 @@ export class DocumentsController {
         ),
       ),
     };
+  }
+  @Get("campaigns/:id/editing-access")
+  @Header("Cache-Control", "no-store")
+  brochureEditingAccess(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    return this.repository.getBrochureEditingAccess(req.actor, identifier.parse(id));
+  }
+  @Post("campaigns/:id/editing-access")
+  @HttpCode(200)
+  async changeBrochureEditingAccess(
+    @Req() req: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    const campaign = await this.repository.changeBrochureEditingAccess(
+      req.actor, identifier.parse(id), brochureEditingAccessInput.parse(body), req.ip,
+    );
+    return { campaign: await this.visibility.forActor(req.actor, campaign) };
   }
   @Post("campaigns/:id/exports")
   @HttpCode(200)

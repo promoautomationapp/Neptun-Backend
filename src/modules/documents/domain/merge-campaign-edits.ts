@@ -4,6 +4,7 @@ import type { JsonObject, JsonValue } from "../../../shared/json";
 const serverFields = new Set([
   "version", "updatedAt", "updatedBy", "disabledAt", "disabledBy",
   "status", "reviewComments", "reviewHistory",
+  "brochureWorkflowVersion", "pmCanEditBrochure", "brochureEditLock",
 ]);
 
 function isObject(value: JsonValue | undefined): value is JsonObject {

@@ -208,6 +208,13 @@ export const campaignSchema = z
   .object({
     id: identifier,
     name: z.string().min(1).max(300),
+    brochureWorkflowVersion: z.literal(1).optional(),
+    pmCanEditBrochure: z.boolean().optional(),
+    brochureEditLock: z.object({
+      ownerId: z.uuid(),
+      ownerName: z.string().min(1).max(200),
+      lockedAt: z.iso.datetime(),
+    }).strict().optional(),
     brochureFooter: brochureFooterSchema.optional(),
     brochurePresetId: z.string().max(100).optional(),
     brochureReferenceDesign: brochureReferenceDesignSchema.optional(),
