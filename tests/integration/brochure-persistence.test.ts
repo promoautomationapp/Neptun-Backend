@@ -15,6 +15,7 @@ import { AppModule } from "../../src/app.module";
 import { Database } from "../../src/database/database";
 import type { Actor } from "../../src/modules/auth/domain/actor";
 import { ingestAsset, assetUrl } from "../../src/modules/assets/asset-ingest";
+import { DocumentVisibility } from "../../src/modules/documents/document-visibility";
 import { DocumentsRepository } from "../../src/modules/documents/documents.repository";
 import { campaignSchema } from "../../src/modules/documents/domain/document";
 import type { Campaign } from "../../src/modules/documents/domain/document";
@@ -83,14 +84,14 @@ describe("complete brochure persistence", () => {
 
   test("new brochures serialize lock acquisition and enforce editing access on stale saves while retaining PM comments", async () => {
     async function teamMember(
-      accountRole: "staff" | "pm" | "admin",
+      accountRole: "staff" | "pm" | "admin" | "superadmin",
     ): Promise<Actor> {
       const email = `${accountRole}-${randomUUID()}@example.test`;
       const [user] = await db.query<{ id: string }>(
         "INSERT INTO users(email,password_hash,must_change_password) VALUES($1,'unused-test-hash',false) RETURNING id",
         [email],
       );
-      return {
+      const member: Actor = {
         ...actor,
         userId: user!.id,
         email,
@@ -104,11 +105,23 @@ describe("complete brochure persistence", () => {
               : "admin",
         reviewRole: accountRole === "pm" ? "pm" : "staff",
       };
+      await db.query(
+        "INSERT INTO memberships(organization_id,user_id,role,review_role,account_role) VALUES($1,$2,$3,$4,$5)",
+        [
+          member.organizationId,
+          member.userId,
+          member.role,
+          member.reviewRole,
+          accountRole,
+        ],
+      );
+      return member;
     }
-    const [colleague, pm, admin] = await Promise.all([
+    const [colleague, pm, admin, superadmin] = await Promise.all([
       teamMember("staff"),
       teamMember("pm"),
       teamMember("admin"),
+      teamMember("superadmin"),
     ]);
     const legacyInput = campaignSchema.parse({
       id: randomUUID(),
@@ -211,6 +224,66 @@ describe("complete brochure persistence", () => {
     );
     expect(unlocked).not.toHaveProperty("brochureEditLock");
     expect(unlocked.name).toBe("Lock owner edit");
+
+    await expect(
+      documents.changeBrochureEditingAccess(pm, created.id, { action: "lock" }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    const adminLocked = await documents.changeBrochureEditingAccess(
+      admin,
+      created.id,
+      { action: "lock" },
+    );
+    expect(adminLocked.brochureEditLock?.ownerId).toBe(admin.userId);
+    await expect(
+      documents.changeBrochureEditingAccess(colleague, created.id, {
+        action: "unlock",
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      documents.save(colleague, "campaign", {
+        ...adminLocked,
+        name: "Blocked staff edit",
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(
+      documents.changeBrochureEditingAccess(superadmin, created.id, {
+        action: "lock",
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await documents.changeBrochureEditingAccess(superadmin, created.id, {
+      action: "unlock",
+    });
+    const supportLocked = await documents.changeBrochureEditingAccess(
+      superadmin,
+      created.id,
+      { action: "lock" },
+    );
+    expect(supportLocked.brochureEditLock?.ownerId).toBe(superadmin.userId);
+    const supportAccess = await documents.getBrochureEditingAccess(
+      superadmin,
+      created.id,
+    );
+    expect(supportAccess.brochureEditLock).toEqual(
+      supportLocked.brochureEditLock,
+    );
+    const staffAccess = await documents.getBrochureEditingAccess(
+      colleague,
+      created.id,
+    );
+    expect(staffAccess.brochureEditLock).toHaveProperty(
+      "ownerName",
+      "Workspace team",
+    );
+    expect(staffAccess.brochureEditLock?.ownerId).not.toBe(superadmin.userId);
+    const staffView = await app
+      .get(DocumentVisibility)
+      .forActor(colleague, supportLocked);
+    expect(staffView.brochureEditLock).toEqual(staffAccess.brochureEditLock);
+    await expect(
+      documents.changeBrochureEditingAccess(admin, created.id, {
+        action: "unlock",
+      }),
+    ).resolves.not.toHaveProperty("brochureEditLock");
   });
 
   test("a full campaign round-trips through JSONB, projections and immutable versions with recursive asset deduplication", async () => {

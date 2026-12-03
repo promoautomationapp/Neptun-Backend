@@ -17,6 +17,17 @@ export type BrochureEditingState = { version: number } & Pick<
   "brochureWorkflowVersion" | "pmCanEditBrochure" | "brochureEditLock"
 >;
 
+export function anonymizeBrochureLock(
+  lock: NonNullable<Campaign["brochureEditLock"]>,
+  label: string,
+) {
+  return {
+    ...lock,
+    ownerId: "00000000-0000-4000-8000-000000000000",
+    ownerName: label,
+  };
+}
+
 const isAdministrator = (actor: Actor) =>
   actor.accountRole === "admin" || actor.accountRole === "superadmin";
 
@@ -91,8 +102,10 @@ export function applyBrochureEditingAccess(
       return campaign;
     next.pmCanEditBrochure = input.enabled;
   } else if (input.action === "lock") {
-    if (isAdministrator(actor) || isProjectManager(actor))
-      throw new ForbiddenException("Only staff editors can lock a brochure.");
+    if (isProjectManager(actor))
+      throw new ForbiddenException(
+        "Only staff and administrators can lock a brochure.",
+      );
     if (lock?.ownerId === actor.userId) return campaign;
     if (lock) throwBrochureLocked(campaign);
     next.brochureEditLock = {

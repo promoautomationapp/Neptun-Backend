@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { Database } from "../../database/database";
 import type { Actor } from "../auth/domain/actor";
 import type { Campaign, Post } from "./domain/document";
+import { anonymizeBrochureLock } from "./domain/brochure-editing-access";
 import {
   privateIdentityQuery,
   privateIdentityLabel,
@@ -40,8 +41,18 @@ export class DocumentVisibility {
       (typeof value === "string"
         ? privateText(hidden.get(value.toLowerCase()) ?? value)
         : value) as V;
+    const publicBrochureLock = (lock: Campaign["brochureEditLock"]) => {
+      const ownerLabel =
+        typeof lock?.ownerId === "string"
+          ? hidden.get(lock.ownerId.toLowerCase())
+          : undefined;
+      return lock && ownerLabel
+        ? { brochureEditLock: anonymizeBrochureLock(lock, ownerLabel) }
+        : {};
+    };
     const document = (item: Campaign | Post) => ({
       ...item,
+      ...publicBrochureLock((item as Campaign).brochureEditLock),
       updatedBy:
         typeof item.updatedBy === "string"
           ? privateText(identity(item.updatedBy))

@@ -25,6 +25,7 @@ import type {
 import { applyReview } from "./domain/review";
 import { mergeCampaignEdits } from "./domain/merge-campaign-edits";
 import {
+  anonymizeBrochureLock,
   applyBrochureEditingAccess,
   preserveBrochureEditingAccess,
   requireBrochureEditing,
@@ -277,19 +278,32 @@ export class DocumentsRepository {
       pmCanEditBrochure: Campaign["pmCanEditBrochure"] | null;
       brochureEditLock: Campaign["brochureEditLock"] | null;
       version: number;
+      privateOwnerRole: string | null;
     }>(`
-      SELECT layout->'brochureWorkflowVersion' AS "brochureWorkflowVersion",
-        layout->'pmCanEditBrochure' AS "pmCanEditBrochure",
-        layout->'brochureEditLock' AS "brochureEditLock",version
-      FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL`,
+      SELECT c.layout->'brochureWorkflowVersion' AS "brochureWorkflowVersion",
+        c.layout->'pmCanEditBrochure' AS "pmCanEditBrochure",
+        c.layout->'brochureEditLock' AS "brochureEditLock",c.version,
+        m.account_role AS "privateOwnerRole"
+      FROM campaigns c LEFT JOIN memberships m ON m.organization_id=c.organization_id
+        AND m.user_id::text=c.layout->'brochureEditLock'->>'ownerId'
+        AND (m.account_role='superadmin' OR m.status='disabled')
+      WHERE c.organization_id=$1 AND c.id=$2 AND c.deleted_at IS NULL`,
       [actor.organizationId, id],
     );
     if (!row) throw new NotFoundException("Campaign not found.");
+    const lock = row.brochureEditLock;
+    const publicLock =
+      lock && row.privateOwnerRole && actor.accountRole !== "superadmin"
+        ? anonymizeBrochureLock(
+            lock,
+            row.privateOwnerRole === "superadmin" ? "Workspace team" : "Team member",
+          )
+        : lock;
     return row.brochureWorkflowVersion === 1 ? {
       version: row.version,
       brochureWorkflowVersion: 1 as const,
       ...(typeof row.pmCanEditBrochure === "boolean" ? { pmCanEditBrochure: row.pmCanEditBrochure } : {}),
-      ...(row.brochureEditLock ? { brochureEditLock: row.brochureEditLock } : {}),
+      ...(publicLock ? { brochureEditLock: publicLock } : {}),
     } : { version: row.version };
   }
   async changeBrochureEditingAccess(
