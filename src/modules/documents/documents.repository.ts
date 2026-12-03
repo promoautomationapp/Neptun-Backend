@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ConflictException,
 } from "@nestjs/common";
+import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
 import { Database } from "../../database/database";
 import type { Actor } from "../auth/domain/actor";
@@ -40,6 +41,17 @@ import {
   type PrivateIdentity,
 } from "./private-identity";
 const tables = { campaign: "campaigns", post: "social_posts" } as const;
+const reviewFields = new Set([
+  "version", "updatedAt", "updatedBy", "status", "reviewComments", "reviewHistory",
+]);
+
+function campaignContent(layout: unknown) {
+  const parsed = campaignSchema.safeParse(layout);
+  return parsed.success
+    ? Object.fromEntries(Object.entries(parsed.data).filter(([key]) => !reviewFields.has(key)))
+    : null;
+}
+
 @Injectable()
 export class DocumentsRepository {
   constructor(
@@ -106,7 +118,12 @@ export class DocumentsRepository {
       ).rows[0];
       if (existing?.deleted_at) this.disabled(actor);
       if (importing && existing) return documentSnapshot(existing, kind);
-      if (existing && input.version !== existing.version)
+      if (
+        existing && input.version !== existing.version &&
+        !(kind === "campaign" && input.version !== undefined &&
+          input.version < existing.version &&
+          await this.hasUnchangedCampaignContent(client, actor.organizationId, existing, input.version))
+      )
         throw new ConflictException({
           error:
             "This document was changed by another team member. Reload it before saving.",
@@ -236,6 +253,21 @@ export class DocumentsRepository {
         ? campaignSchema.parse(document)
         : postSchema.parse(document);
     });
+  }
+  private async hasUnchangedCampaignContent(
+    client: PoolClient,
+    organizationId: string,
+    current: DocumentRow,
+    expectedVersion: number,
+  ) {
+    // A review action advances the document version independently of its design.
+    // The save path below copies the current review fields from the locked row.
+    const { rows: [base] } = await client.query<{ snapshot: JsonObject }>(
+      "SELECT snapshot FROM document_versions WHERE organization_id=$1 AND kind='campaign' AND document_id=$2 AND version=$3",
+      [organizationId, current.id, expectedVersion],
+    );
+    const originalContent = base && campaignContent(base.snapshot);
+    return Boolean(originalContent && isDeepStrictEqual(originalContent, campaignContent(current.layout)));
   }
   async logExport(
     actor: Actor,
