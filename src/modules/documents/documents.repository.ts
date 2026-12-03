@@ -4,7 +4,6 @@ import {
   NotFoundException,
   ConflictException,
 } from "@nestjs/common";
-import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
 import { Database } from "../../database/database";
 import type { Actor } from "../auth/domain/actor";
@@ -24,6 +23,7 @@ import type {
   DocumentRow,
 } from "./domain/document";
 import { applyReview } from "./domain/review";
+import { mergeCampaignEdits } from "./domain/merge-campaign-edits";
 import type { ReviewInput } from "./domain/review";
 import type { JsonObject } from "../../shared/json";
 import { databasePrice } from "../../shared/price";
@@ -41,17 +41,6 @@ import {
   type PrivateIdentity,
 } from "./private-identity";
 const tables = { campaign: "campaigns", post: "social_posts" } as const;
-const reviewFields = new Set([
-  "version", "updatedAt", "updatedBy", "status", "reviewComments", "reviewHistory",
-]);
-
-function campaignContent(layout: unknown) {
-  const parsed = campaignSchema.safeParse(layout);
-  return parsed.success
-    ? Object.fromEntries(Object.entries(parsed.data).filter(([key]) => !reviewFields.has(key)))
-    : null;
-}
-
 @Injectable()
 export class DocumentsRepository {
   constructor(
@@ -98,18 +87,18 @@ export class DocumentsRepository {
       kind === "campaign"
         ? campaignSchema.parse(input)
         : postSchema.parse(input);
-    const document = await this.assets.externalize(
+    const uploaded = await this.assets.externalize(
       actor.organizationId,
       parsed,
       actor.userId,
     );
     return this.db.transaction(async (client) => {
+      let document = uploaded;
       // Serializes creation too; row locking alone cannot lock a not-yet-created document.
       await client.query(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [`${actor.organizationId}:${kind}:${input.id}`],
       );
-      await lockDocumentAssets(client, actor.organizationId, document);
       const existing = (
         await client.query<DocumentRow>(
           `SELECT id,layout,version,updated_at${kind === "campaign" ? ",status" : ""},deleted_at FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
@@ -118,23 +107,27 @@ export class DocumentsRepository {
       ).rows[0];
       if (existing?.deleted_at) this.disabled(actor);
       if (importing && existing) return documentSnapshot(existing, kind);
-      if (
-        existing && input.version !== existing.version &&
-        !(kind === "campaign" && input.version !== undefined &&
-          input.version < existing.version &&
-          await this.hasUnchangedCampaignContent(client, actor.organizationId, existing, input.version))
-      )
-        throw new ConflictException({
-          error:
-            "This document was changed by another team member. Reload it before saving.",
-          code: "VERSION_CONFLICT",
-          currentVersion: existing.version,
-        });
+      if (existing && input.version !== existing.version) {
+        const merged = kind === "campaign" && input.version !== undefined &&
+          input.version < existing.version
+          ? await this.mergeCampaignDraft(client, actor.organizationId, existing, input.version, document)
+          : null;
+        if (!merged)
+          throw new ConflictException({
+            error: kind === "campaign"
+              ? "This draft’s original revision is unavailable. Keep the editor open to recover your edits."
+              : "This document was changed by another team member. Reload it before saving.",
+            code: "VERSION_CONFLICT",
+            currentVersion: existing.version,
+          });
+        document = merged;
+      }
       if (!existing && input.version !== undefined && input.version !== 1)
         throw new ConflictException({
           error: "The document version is no longer available.",
           code: "VERSION_CONFLICT",
         });
+      await lockDocumentAssets(client, actor.organizationId, document);
       let postEvents: ReturnType<typeof applyPostReviewChanges>["events"] = [];
       if (kind === "post" && !importing) {
         const members = (
@@ -254,20 +247,20 @@ export class DocumentsRepository {
         : postSchema.parse(document);
     });
   }
-  private async hasUnchangedCampaignContent(
+  private async mergeCampaignDraft(
     client: PoolClient,
     organizationId: string,
     current: DocumentRow,
     expectedVersion: number,
+    draft: JsonObject,
   ) {
-    // A review action advances the document version independently of its design.
-    // The save path below copies the current review fields from the locked row.
     const { rows: [base] } = await client.query<{ snapshot: JsonObject }>(
       "SELECT snapshot FROM document_versions WHERE organization_id=$1 AND kind='campaign' AND document_id=$2 AND version=$3",
       [organizationId, current.id, expectedVersion],
     );
-    const originalContent = base && campaignContent(base.snapshot);
-    return Boolean(originalContent && isDeepStrictEqual(originalContent, campaignContent(current.layout)));
+    const original = base && campaignSchema.safeParse(base.snapshot);
+    if (!original?.success) return null;
+    return campaignSchema.parse(mergeCampaignEdits(original.data, current.layout, draft));
   }
   async logExport(
     actor: Actor,
