@@ -5,6 +5,7 @@ import type { AiOperation } from "./request";
 import { proofreadRequestSchema, proofreadLabel } from "./proofread";
 import { productImageSearchInputSchema } from "./product-image-search";
 export const imageInputSchema = z.object({
+  code: z.string().trim().max(160).optional(),
   image: z.string().min(1),
   orientation: z.enum(["portrait", "landscape", "square"]).optional(),
   name: z

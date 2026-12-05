@@ -1,3 +1,4 @@
+import { savedProductPhotos, type PhotoLookupItem } from "./product-photo-reuse";
 import { registerAfterCommit } from "../../shared/background-wake";
 import type { QueryResultRow } from "pg";
 import {
@@ -54,6 +55,9 @@ export class AiRepository {
     @Inject(LifestyleRepository)
     private readonly lifestyle: LifestyleRepository,
   ) {}
+  async reuseProductPhotos(actor: Actor, items: PhotoLookupItem[]) {
+    return { items: await savedProductPhotos(this.db, actor.organizationId, items) };
+  }
   async reuseCutouts(actor: Actor, items: CutoutReuseItem[]) {
     return {
       items: await findReusableCutouts(this.db, actor.organizationId, items),

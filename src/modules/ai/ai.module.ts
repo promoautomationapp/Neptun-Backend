@@ -18,6 +18,7 @@ import { env } from "../../config/environment";
 import { jsonObject } from "../../shared/json";
 import type { AuthenticatedRequest } from "../auth/domain/actor";
 import { DocumentAssets } from "../assets/document-assets";
+import { photoLookupSchema } from "./product-photo-reuse";
 import { cutoutReuseInputSchema } from "./cutout-reuse";
 import { AiRepository } from "./ai.repository";
 import { LifestyleRepository } from "./lifestyle.repository";
@@ -25,6 +26,7 @@ import { aiRequestSchema, belgradeMonth } from "./domain/request";
 import type { AiOperation } from "./domain/request";
 import {
   EnqueueAiCommand,
+  GetSavedPhotosQuery,
   GetReusableCutoutsQuery,
   GetAiJobQuery,
   GetAiUsageQuery,
@@ -41,6 +43,13 @@ export class AiController {
   ) {}
   @Get("ai-status") status() {
     return { configured: Boolean(env.OPENAI_API_KEY) };
+  }
+  @Post("ai/product-photos/reuse") reuseProductPhotos(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: unknown,
+  ) {
+    const { items } = photoLookupSchema.parse(body);
+    return this.queries.execute(new GetSavedPhotosQuery(req.actor, items));
   }
   @Post("ai/cutouts/reuse") reuseCutouts(
     @Req() req: AuthenticatedRequest,

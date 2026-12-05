@@ -1,3 +1,4 @@
+import type { PhotoLookupItem } from "../product-photo-reuse";
 import type { CutoutReuseItem } from "../cutout-reuse";
 import { Inject } from "@nestjs/common";
 import { Command, CommandHandler, Query, QueryHandler } from "@nestjs/cqrs";
@@ -19,6 +20,16 @@ export class EnqueueAiHandler implements ICommandHandler<EnqueueAiCommand> {
   constructor(@Inject(AiRepository) private readonly repo: AiRepository) {}
   execute(command: EnqueueAiCommand) {
     return this.repo.enqueue(command.actor, command.request);
+  }
+}
+export class GetSavedPhotosQuery extends Query<Awaited<ReturnType<AiRepository["reuseProductPhotos"]>>> {
+  constructor(readonly actor: Actor, readonly items: PhotoLookupItem[]) { super(); }
+}
+@QueryHandler(GetSavedPhotosQuery)
+export class GetSavedPhotosHandler implements IQueryHandler<GetSavedPhotosQuery> {
+  constructor(@Inject(AiRepository) private readonly repo: AiRepository) {}
+  execute(query: GetSavedPhotosQuery) {
+    return this.repo.reuseProductPhotos(query.actor, query.items);
   }
 }
 export class GetReusableCutoutsQuery extends Query<
@@ -123,6 +134,7 @@ export class AcceptLifestyleHandler implements ICommandHandler<AcceptLifestyleCo
 }
 export const aiHandlers = [
   EnqueueAiHandler,
+  GetSavedPhotosHandler,
   GetReusableCutoutsHandler,
   GetAiJobHandler,
   GetAiUsageHandler,
