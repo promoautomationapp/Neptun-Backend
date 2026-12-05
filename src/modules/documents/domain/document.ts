@@ -301,15 +301,32 @@ export interface DocumentRow {
   layout: Campaign | Post;
   version: number;
   status?: Campaign["status"];
+  created_at: Date;
   updated_at: Date;
   deleted_at?: Date | null;
 }
+
+const creationDate = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
+
+export function campaignCreatedAt(value: unknown, fallback: string): string {
+  const parsed = creationDate.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
+}
+
 export function documentSnapshot(
   row: DocumentRow,
   kind: DocumentKind,
 ): Campaign | Post {
   return {
     ...row.layout,
+    ...(kind === "campaign"
+      ? {
+          createdAt: campaignCreatedAt(
+            row.layout.createdAt,
+            row.created_at.toISOString(),
+          ),
+        }
+      : {}),
     // Older layouts did not store this flag. Their covers should use the
     // current opt-in behavior without rewriting the saved JSON document.
     ...(kind === "campaign" && row.layout.showCoverBand === undefined

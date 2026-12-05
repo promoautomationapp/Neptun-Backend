@@ -38,6 +38,7 @@ function changedFields(before: JsonObject, after: JsonObject) {
 
 const metadataFields = new Set([
   "version",
+  "createdAt",
   "updatedAt",
   "updatedBy",
   "status",

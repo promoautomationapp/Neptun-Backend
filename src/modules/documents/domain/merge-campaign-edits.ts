@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { JsonObject, JsonValue } from "../../../shared/json";
 
 const serverFields = new Set([
-  "version", "updatedAt", "updatedBy", "disabledAt", "disabledBy",
+  "version", "createdAt", "updatedAt", "updatedBy", "disabledAt", "disabledBy",
   "status", "reviewComments", "reviewHistory",
   "brochureWorkflowVersion", "pmCanEditBrochure", "brochureEditLock",
 ]);

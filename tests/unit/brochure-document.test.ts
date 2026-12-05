@@ -127,11 +127,14 @@ it("defaults older campaigns to an opt-in band without losing their saved artwor
       id: "legacy",
       layout: original as never,
       version: 1,
+      created_at: new Date("2026-10-10"),
       updated_at: new Date("2026-10-12"),
     },
     "campaign",
   );
   expect(snapshot.showCoverBand).toBe(false);
+  expect(snapshot.createdAt).toBe("2026-10-10T00:00:00.000Z");
+  expect(snapshot.updatedAt).toBe("2026-10-12T00:00:00.000Z");
   expect(snapshot.pageArtworks).toEqual(original.pageArtworks);
   expect(original.showCoverBand).toBeUndefined();
   const parsed = campaignSchema.parse({
@@ -147,3 +150,29 @@ it("defaults older campaigns to an opt-in band without losing their saved artwor
     coverFooterColor: "#ffffff",
   });
 });
+
+it.each([
+  ["2026-09-01T14:30:00+02:00", "2026-09-01T14:30:00+02:00"],
+  ["2026-09-01", "2026-09-01"],
+  ["2026-02-30", "2026-10-10T00:00:00.000Z"],
+])(
+  "uses a valid saved creation date or falls back to the database date for %s",
+  (createdAt, expected) => {
+    const snapshot = documentSnapshot(
+      {
+        id: "legacy",
+        layout: campaignSchema.parse({
+          id: "legacy",
+          name: "Legacy",
+          products: [],
+          createdAt,
+        }),
+        version: 1,
+        created_at: new Date("2026-10-10"),
+        updated_at: new Date("2026-10-12"),
+      },
+      "campaign",
+    );
+    expect(snapshot.createdAt).toBe(expected);
+  },
+);

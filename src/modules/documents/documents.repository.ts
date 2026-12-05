@@ -12,6 +12,7 @@ import { requireWorkspaceAccess } from "../auth/domain/workspace-access";
 import { DocumentAssets } from "../assets/document-assets";
 import { lockDocumentAssets } from "../assets/document-asset-locks";
 import {
+  campaignCreatedAt,
   campaignSchema,
   postSchema,
   documentSnapshot,
@@ -63,7 +64,7 @@ export class DocumentsRepository {
     includeDisabled = false,
   ): Promise<(Campaign | Post)[]> {
     const rows = await this.db.query<DocumentRow>(
-      `SELECT id,layout,version,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 ${includeDisabled ? "" : "AND deleted_at IS NULL"} ORDER BY updated_at DESC`,
+      `SELECT id,layout,version,created_at,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 ${includeDisabled ? "" : "AND deleted_at IS NULL"} ORDER BY updated_at DESC`,
       [organizationId],
     );
     return rows.map((row) => documentSnapshot(row, kind));
@@ -76,7 +77,7 @@ export class DocumentsRepository {
   ): Promise<Campaign | Post> {
     const row = (
       await this.db.query<DocumentRow>(
-        `SELECT id,layout,version,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 ${includeDisabled ? "" : "AND deleted_at IS NULL"}`,
+        `SELECT id,layout,version,created_at,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 ${includeDisabled ? "" : "AND deleted_at IS NULL"}`,
         [organizationId, id],
       )
     )[0];
@@ -109,7 +110,7 @@ export class DocumentsRepository {
       );
       const existing = (
         await client.query<DocumentRow>(
-          `SELECT id,layout,version,updated_at${kind === "campaign" ? ",status" : ""},deleted_at FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
+          `SELECT id,layout,version,created_at,updated_at${kind === "campaign" ? ",status" : ""},deleted_at FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
           [actor.organizationId, input.id],
         )
       ).rows[0];
@@ -167,7 +168,12 @@ export class DocumentsRepository {
         Object.assign(document, authorized.document);
         postEvents = authorized.events;
       }
+      const savedAt = new Date().toISOString();
       if (kind === "campaign") {
+        document.createdAt = campaignCreatedAt(
+          prior?.createdAt ?? (importing ? parsed.createdAt : undefined),
+          savedAt,
+        );
         document.status = importing
           ? (parsed.status ?? "in_progress")
           : (existing?.status ??
@@ -180,7 +186,7 @@ export class DocumentsRepository {
       document.updatedAt =
         importing && typeof parsed.updatedAt === "string"
           ? parsed.updatedAt
-          : new Date().toISOString();
+          : savedAt;
       document.updatedBy = actor.email;
       // Disable/restore are dedicated server actions. Autosave cannot forge their metadata.
       document.disabledAt = null;
@@ -189,7 +195,7 @@ export class DocumentsRepository {
       document.version = version;
       if (kind === "campaign")
         await client.query(
-          "INSERT INTO campaigns(organization_id,id,name,type,start_date,end_date,status,layout,version,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(organization_id,id) DO UPDATE SET name=EXCLUDED.name,type=EXCLUDED.type,start_date=EXCLUDED.start_date,end_date=EXCLUDED.end_date,status=EXCLUDED.status,layout=EXCLUDED.layout,version=EXCLUDED.version,updated_at=EXCLUDED.updated_at",
+          "INSERT INTO campaigns(organization_id,id,name,type,start_date,end_date,status,layout,version,updated_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(organization_id,id) DO UPDATE SET name=EXCLUDED.name,type=EXCLUDED.type,start_date=EXCLUDED.start_date,end_date=EXCLUDED.end_date,status=EXCLUDED.status,layout=EXCLUDED.layout,version=EXCLUDED.version,updated_at=EXCLUDED.updated_at",
           [
             actor.organizationId,
             input.id,
@@ -201,6 +207,7 @@ export class DocumentsRepository {
             document,
             version,
             document.updatedAt,
+            savedAt,
           ],
         );
       else
@@ -316,7 +323,7 @@ export class DocumentsRepository {
       const org = actor.organizationId;
       await this.lock(client, org, "campaign", id);
       const row = (await client.query<DocumentRow>(
-        "SELECT id,layout,status,version,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
+        "SELECT id,layout,status,version,created_at,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
         [org, id],
       )).rows[0];
       if (!row) throw new NotFoundException("Campaign not found.");
@@ -407,7 +414,7 @@ export class DocumentsRepository {
       await this.lock(client, actor.organizationId, kind, id);
       const row = (
         await client.query<DocumentRow>(
-          `SELECT id,layout,version,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
+          `SELECT id,layout,version,created_at,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
           [actor.organizationId, id],
         )
       ).rows[0];
@@ -455,7 +462,7 @@ export class DocumentsRepository {
       await this.lock(client, actor.organizationId, kind, id);
       const row = (
         await client.query<DocumentRow>(
-          `SELECT id,layout,version,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
+          `SELECT id,layout,version,created_at,updated_at,deleted_at${kind === "campaign" ? ",status" : ""} FROM ${tables[kind]} WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
           [actor.organizationId, id],
         )
       ).rows[0];
@@ -533,7 +540,7 @@ export class DocumentsRepository {
     return this.db.transaction(async (client) => {
       const row = (
         await client.query<DocumentRow>(
-          "SELECT id,layout,status,version,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
+          "SELECT id,layout,status,version,created_at,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
           [actor.organizationId, id],
         )
       ).rows[0];
@@ -578,7 +585,7 @@ export class DocumentsRepository {
     await this.db.transaction(async (client) => {
       const row = (
         await client.query<DocumentRow>(
-          "SELECT id,layout,status,version,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+          "SELECT id,layout,status,version,created_at,updated_at FROM campaigns WHERE organization_id=$1 AND id=$2 FOR UPDATE",
           [organizationId, id],
         )
       ).rows[0];
