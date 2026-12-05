@@ -56,7 +56,7 @@ async function containsFramedStudioBackdrop(image: Sharp, frame: PixelBox) {
   }
   const pixels = width * height;
   return (
-    mattePixels >= edgePixels * 0.985 &&
+    mattePixels >= edgePixels * 0.90 &&
     clearPixels < pixels * 0.015 &&
     offMatte >= pixels * 0.12
   );
@@ -174,6 +174,20 @@ export async function validateProductCutout(
         bottom < top
       )
         throw new ProductCutoutValidationError();
+
+      if (preserveInterior) {
+        // A flood through a gap in a white door can be connected to the
+        // exterior, so filling enclosed holes alone cannot protect it.
+        let missing = 0;
+        let sampled = 0;
+        for (let y = Math.ceil(top + (bottom-top)*.25); y < top + (bottom-top)*.75; y++) {
+          for (let x = Math.ceil(left + (right-left)*.3); x < left + (right-left)*.7; x++) {
+            sampled++;
+            if (alpha[y*width+x]! < 128) missing++;
+          }
+        }
+        if (sampled && missing > sampled * .02) throw new ProductCutoutValidationError();
+      }
 
       // A flat rectangle with a transparent border still has a studio matte.
       if (
