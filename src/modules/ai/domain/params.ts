@@ -80,10 +80,13 @@ export function normalizeAiParams(
     return jsonObject.parse(textInputSchema.parse(params));
   if (operation === "background" || operation === "lifestyle") {
     const input = backgroundInputSchema.parse(params);
+    const productScene = operation === "lifestyle" && input.context === "product";
+    if (productScene && (!input.image || !input.prompt.trim()))
+      throw new Error("Select a product photo and describe the scene.");
     return {
       prompt: input.prompt.trim(),
       ...(input.image ? { image: input.image } : {}),
-      context:
+      context: productScene ? "product" :
         input.context === "brochure"
           ? "brochure"
           : input.context === "tv"

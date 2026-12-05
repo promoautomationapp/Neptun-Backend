@@ -33,12 +33,8 @@ export async function savedProductPhotos(
   return db.query<SavedPhoto>(
     `WITH wanted AS (
       SELECT DISTINCT * FROM jsonb_to_recordset($2::jsonb) AS w(code text, brand text, cabinet boolean)
-    ), photos AS (
-      SELECT w.code, w.cabinet, p->>'image' AS image,
-        (p->>'brochureImageManual'='true' OR p->>'skipAiCutout'='true'
-          OR (p->>'aiReviewedImageSource'=p->>'image' AND p->>'aiCutoutValidated' IS DISTINCT FROM 'true')) IS TRUE AS manual,
-        false AS source_only,
-        c.updated_at AS saved_at
+    ), members AS (
+      SELECT w.code, w.cabinet, p, c.updated_at AS saved_at
       FROM campaign_products cp
       JOIN campaigns c ON c.organization_id=cp.organization_id AND c.id=cp.campaign_id AND c.deleted_at IS NULL
       CROSS JOIN LATERAL jsonb_array_elements(
@@ -47,12 +43,27 @@ export async function savedProductPhotos(
           ELSE jsonb_build_array(cp.snapshot) END) AS m(p)
       JOIN wanted w ON w.code=upper(btrim(p->>'code'))
         AND (w.brand='' OR coalesce(btrim(p->>'brand'),'')='' OR w.brand=upper(btrim(p->>'brand')))
-      WHERE cp.organization_id=$1 AND p->>'showImage' IS DISTINCT FROM 'false'
+      WHERE cp.organization_id=$1
+    ), photos AS (
+      -- An explicit choice wins even if the selected asset is older than another upload.
+      -- Hiding a layer or using a one-off scene does not remove the stored choice.
+      SELECT code, cabinet, p#>>'{brochurePhotoDefault,image}' AS image,
+        true AS manual, false AS source_only, saved_at,
+        p#>>'{brochurePhotoDefault,chosenAt}' AS chosen_at
+      FROM members WHERE p#>>'{brochurePhotoDefault,chosenAt}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'
+      UNION ALL
+      SELECT code, cabinet, p->>'image' AS image,
+        (p->>'brochureImageManual'='true' OR p->>'skipAiCutout'='true'
+          OR (p->>'aiReviewedImageSource'=p->>'image' AND p->>'aiCutoutValidated' IS DISTINCT FROM 'true')) IS TRUE AS manual,
+        false AS source_only,
+        saved_at, NULL::text AS chosen_at
+      FROM members WHERE p->>'brochurePhotoLocalOnly' IS DISTINCT FROM 'true'
+        AND p->>'showImage' IS DISTINCT FROM 'false'
         AND p->>'aiCutoutValidated' IS DISTINCT FROM 'false'
         AND (p->>'brochureImageManual'='true' OR p->>'skipAiCutout'='true'
           OR p->>'aiReviewedImageSource'=p->>'image' OR p->>'aiCutoutValidated'='true')
       UNION ALL
-      SELECT w.code, w.cabinet, '/api/assets/'||r.output_asset_id::text, false, r.operation='product_image_search', r.completed_at
+      SELECT w.code, w.cabinet, '/api/assets/'||r.output_asset_id::text, false, r.operation='product_image_search', r.completed_at, NULL::text
       FROM ai_results r JOIN wanted w ON upper(btrim(r.params_json->>'code'))=w.code
         AND (w.brand='' OR coalesce(btrim(r.params_json->>'brand'),'')='' OR w.brand=upper(btrim(r.params_json->>'brand')))
       WHERE r.organization_id=$1 AND r.status='completed'
@@ -77,7 +88,7 @@ export async function savedProductPhotos(
     WHERE p.source_only OR r.id IS NOT NULL OR (p.manual AND NOT EXISTS (
       SELECT 1 FROM ai_results stale WHERE stale.organization_id=$1 AND stale.operation='cutout' AND stale.output_asset_id=a.id
     ))
-    ORDER BY p.code,p.manual DESC,(r.id IS NOT NULL) DESC,a.created_at DESC,p.saved_at DESC NULLS LAST,a.id`,
+    ORDER BY p.code,p.chosen_at DESC NULLS LAST,p.manual DESC,(r.id IS NOT NULL) DESC,a.created_at DESC,p.saved_at DESC NULLS LAST,a.id`,
     [org, JSON.stringify(keys), CUTOUT_VALIDATION_VERSION],
   );
 }
