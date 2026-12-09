@@ -17,6 +17,7 @@ import { requireWorkspaceAccess } from "../auth/domain/workspace-access";
 import { NotificationsModule } from "../notifications/notifications.module";
 import { CommandBus, QueryBus } from "@nestjs/cqrs";
 import type { AuthenticatedRequest } from "../auth/domain/actor";
+import { fitBannerFrames } from "./domain/banner-frame";
 import { campaignSchema, postSchema } from "./domain/document";
 import { identifier } from "../../shared/json";
 import { reviewInput } from "./domain/review";
@@ -88,7 +89,7 @@ export class DocumentsController {
     @Req() req: AuthenticatedRequest,
     @Body() body: unknown,
   ) {
-    const { campaign } = z.object({ campaign: campaignSchema }).parse(body);
+    const { campaign } = z.object({ campaign: z.preprocess(fitBannerFrames, campaignSchema) }).parse(body);
     return {
       campaign: await this.visibility.forActor(
         req.actor,

@@ -13,6 +13,11 @@ export class ErrorFilter implements ExceptionFilter {
     if (!response.headersSent)
       response.setHeader("Cache-Control", "private, no-store");
     if (error instanceof ZodError) {
+      if (error.issues.some((issue) => issue.path[0] === "campaign")) {
+        logger.warn({
+          issues: error.issues.slice(0, 8).map(({ path, code }) => ({ path, code })),
+        }, "Campaign save validation failed");
+      }
       response.status(400).json({
         error: "Invalid request.",
         issues: error.issues.map((x) => ({
